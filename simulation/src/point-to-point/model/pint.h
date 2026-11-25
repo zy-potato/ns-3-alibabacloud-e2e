@@ -11,7 +11,7 @@ public:
 	static void set_log_base(double base);
 	static int get_n_bits();
 	static int get_n_bytes();
-	static uint16_t encode_u(double u);
+	static uint16_t encode_u(double u, uint32_t rnd); // rnd: uniform in [0, 65535]
 	static double decode_u(uint16_t p);
 };
 } /* namespace ns3 */

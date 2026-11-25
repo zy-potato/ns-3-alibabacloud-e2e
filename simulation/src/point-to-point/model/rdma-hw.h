@@ -5,6 +5,7 @@
 #include <ns3/rdma-queue-pair.h>
 #include <ns3/node.h>
 #include <ns3/custom-header.h>
+#include <ns3/random-variable-stream.h>
 #include "qbb-net-device.h"
 #include <unordered_map>
 #include <set>
@@ -180,7 +181,9 @@ public:
 	 * HPCC-PINT
 	 ********************/
 	uint32_t pint_smpl_thresh;
+	Ptr<UniformRandomVariable> m_pintRng; // FIX-010: per-NIC RNG for PINT sampling
 	void SetPintSmplThresh(double p);
+	void SetPintStream(int64_t stream);
 	void HandleAckHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
 	void UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch, bool fast_react);
 };

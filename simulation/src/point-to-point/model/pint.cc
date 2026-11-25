@@ -25,7 +25,7 @@ int Pint::get_n_bytes(){
 	return (n_bits - 1) / 8 + 1;
 }
 
-uint16_t Pint::encode_u(double u){
+uint16_t Pint::encode_u(double u, uint32_t rnd){
 	uint32_t u_toInt = ceil(u * max_concurrent); // convert u to int so that the minimum possible u value is mapped to 1
 	if (u_toInt == 0) u_toInt = 1;
 	double power = log(u_toInt) * log_factor;
@@ -33,7 +33,7 @@ uint16_t Pint::encode_u(double u){
 	double upper = pow(log_base, p_upper), lower = pow(log_base, p_lower);
 	if (p_upper == p_lower)
 		upper *= log_base;
-	uint16_t p = (rand() % 65536 < (u_toInt - lower) / (upper - lower) * 65536) ? p_upper : p_lower;
+	uint16_t p = (rnd < (u_toInt - lower) / (upper - lower) * 65536) ? p_upper : p_lower;
 	return p;
 }
 

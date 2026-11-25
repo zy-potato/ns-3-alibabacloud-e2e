@@ -15,12 +15,11 @@ class SwitchNode : public Node{
 	static const uint32_t pCnt = 1025;	// Number of ports used
 	static const uint32_t qCnt = 8;	// Number of queues/priorities used
 	uint32_t m_ecmpSeed;
+	Ptr<UniformRandomVariable> m_pintRng; // FIX-010: per-switch RNG for PINT sampling
 	std::unordered_map<uint32_t, std::vector<int> > m_rtTable; // map from ip address (u32) to possible ECMP port (index of dev)
 	std::set<uint32_t> active_ports;	// record active ports in switch
 
 	// monitor of PFC
-	uint32_t m_bytes[pCnt][pCnt][qCnt]; // m_bytes[inDev][outDev][qidx] is the bytes from inDev enqueued for outDev at qidx
-	
 	uint64_t m_txBytes[pCnt]; // counter of tx bytes
 
 	uint32_t m_lastPktSize[pCnt];
@@ -46,6 +45,7 @@ public:
 	static TypeId GetTypeId (void);
 	SwitchNode();
 	void SetEcmpSeed(uint32_t seed);
+	void SetPintStream(int64_t stream);
 	void AddTableEntry(Ipv4Address &dstAddr, uint32_t intf_idx);
 	void ClearTable();
 	bool SwitchReceiveFromDevice(Ptr<NetDevice> device, Ptr<Packet> packet, CustomHeader &ch);

@@ -198,6 +198,7 @@ TypeId RdmaHw::GetTypeId (void)
 }
 
 RdmaHw::RdmaHw(){
+	m_pintRng = CreateObject<UniformRandomVariable>();
 }
 
 void RdmaHw::enable_nvls() {
@@ -1238,9 +1239,12 @@ void RdmaHw::HandleAckDctcp(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &
 void RdmaHw::SetPintSmplThresh(double p){
        pint_smpl_thresh = (uint32_t)(65536 * p);
 }
+void RdmaHw::SetPintStream(int64_t stream){
+       m_pintRng->SetStream(stream);
+}
 void RdmaHw::HandleAckHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch){
        uint64_t ack_seq = ch.ack.seq;
-       if (rand() % 65536 >= pint_smpl_thresh)
+       if (m_pintRng->GetInteger(0, 65535) >= pint_smpl_thresh)
                return;
        // update rate
        if (ack_seq > qp->hpccPint.m_lastUpdateSeq){ // if full RTT feedback is ready, do full update
