@@ -248,6 +248,16 @@ public:
   Time CalculateBitsTxTime (uint32_t bits) const;
 
   /**
+   * \brief Calculate transmission time in femtoseconds, rounded down (FIX-018)
+   *
+   * CalculateBytesTxTime rounds every packet down to whole nanoseconds, which makes a
+   * sender faster than its rate (4148 bytes at 400 Gb/s: 82.96 ns -> 82 ns).
+   * \param bytes The number of bytes (not bits) for which to calculate
+   * \return The transmission time in femtoseconds
+   */
+  uint64_t CalculateBytesTxFs (uint32_t bytes) const;
+
+  /**
    * Get the underlying bitrate
    * \return The underlying bitrate in bits per second
    */
