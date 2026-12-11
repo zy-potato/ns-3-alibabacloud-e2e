@@ -178,6 +178,21 @@ uint32_t SwitchNode::EcmpHash(const uint8_t* key, size_t len, uint32_t seed) {
   return h;
 }
 
+int SwitchNode::EcmpEgress(uint32_t sip, uint32_t dip, uint16_t sport, uint16_t dport){
+	auto entry = m_rtTable.find(dip);
+	if (entry == m_rtTable.end())
+		return -1;
+	auto &nexthops = entry->second;
+	union {
+		uint8_t u8[4+4+2+2];
+		uint32_t u32[3];
+	} buf;
+	buf.u32[0] = sip;
+	buf.u32[1] = dip;
+	buf.u32[2] = sport | ((uint32_t)dport << 16);
+	return nexthops[EcmpHash(buf.u8, 12, m_ecmpSeed) % nexthops.size()];
+}
+
 void SwitchNode::SetEcmpSeed(uint32_t seed){
 	m_ecmpSeed = seed;
 }

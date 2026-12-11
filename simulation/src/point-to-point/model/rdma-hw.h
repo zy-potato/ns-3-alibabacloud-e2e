@@ -77,8 +77,12 @@ public:
 	static uint64_t GetQpKey(uint32_t dip, uint16_t sport, uint16_t pg); // get the lookup key for m_qpMap
 	Ptr<RdmaQueuePair> GetQp(uint32_t dip, uint16_t sport, uint16_t pg); // get the qp
 	uint32_t GetNicIdxOfQp(Ptr<RdmaQueuePair> qp); // get the NIC index of the qp
+	uint32_t NicIdxFor(uint32_t src, uint32_t dest, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport); // FIX-028: as GetNicIdxOfQp for a qp with these fields
 	void AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t size, uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, uint16_t _sport, uint16_t _dport, uint32_t win, uint64_t baseRtt, Callback<void> notifyAppFinish, Callback<void> notifyAppSent); // add a new qp (new send)
 	void DeleteQueuePair(Ptr<RdmaQueuePair> qp);
+	// FIX-025: post a message on the qp (dip, sport, pg): appended to it when it still has unacknowledged data
+	// (a persistent connection keeps its sport, CC state and sequence numbers), otherwise a new qp as AddQueuePair
+	void PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport, uint32_t win, uint64_t baseRtt, Callback<void> notifyFinish);
 
 	Ptr<RdmaRxQueuePair> GetRxQp(uint32_t sip, uint32_t dip, uint16_t sport, uint16_t dport, uint16_t pg, bool create); // get a rxQp
 	uint32_t GetNicIdxOfRxQp(Ptr<RdmaRxQueuePair> q); // get the NIC index of the rxQp
@@ -101,6 +105,7 @@ public:
 
 	void RecoverQueue(Ptr<RdmaQueuePair> qp);
 	void QpComplete(Ptr<RdmaQueuePair> qp);
+	void MsgComplete(Ptr<RdmaQueuePair> qp); // FIX-025: the front message is acknowledged and the qp has more
 	void SetLinkDown(Ptr<QbbNetDevice> dev);
 
     int SendPacketComplete(Ptr<Packet> p, CustomHeader &ch);

@@ -9,6 +9,7 @@
 #include <ns3/custom-header.h>
 #include <ns3/int-header.h>
 #include <vector>
+#include <deque>
 
 namespace ns3 {
 
@@ -35,6 +36,23 @@ public:
 	uint32_t m_txRemFs = 0;
 	Callback<void> m_notifyAppFinish;
 	Callback<void> m_notifyAppSent;
+	// FIX-025: a qp carries one or more messages back to back (a persistent connection: RdmaHw::PostMessage
+	// appends to a qp that still has unacknowledged data). m_msgs holds the messages not yet acknowledged, in
+	// order; a packet never spans two messages. m_msgsSent / m_msgsDone count the messages whose last packet was
+	// sent / that were acknowledged. m_cbMsgSize / m_cbMsgStart / m_cbQpDone describe the message a completion
+	// callback is about (m_cbQpDone: the qp has no data left and is deleted after the callback).
+	struct Msg {
+		uint64_t end;	// sequence number after the message's last byte
+		uint64_t size;
+		Time start;		// when the message was posted
+		Callback<void> notifyFinish;
+	};
+	std::deque<Msg> m_msgs;
+	uint64_t m_msgsSent = 0, m_msgsDone = 0;
+	uint64_t m_cbMsgSize = 0;
+	Time m_cbMsgStart;
+	bool m_cbQpDone = false;
+	uint64_t MsgEnd(uint64_t seq); // end of the message that holds seq (m_size when none does)
 	/******************************
 	 * runtime states
 	 *****************************/

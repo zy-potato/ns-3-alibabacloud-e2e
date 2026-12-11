@@ -192,6 +192,13 @@ uint64_t RdmaQueuePair::HpGetCurWin(){
 	return w;
 }
 
+uint64_t RdmaQueuePair::MsgEnd(uint64_t seq){
+	for (const Msg &m : m_msgs)
+		if (seq < m.end)
+			return m.end;
+	return m_size;
+}
+
 bool RdmaQueuePair::IsFinished(){
 	return snd_una >= m_size;
 }

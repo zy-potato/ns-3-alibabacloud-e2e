@@ -260,6 +260,13 @@ uint32_t RdmaHw::GetNicIdxOfQp(Ptr<RdmaQueuePair> qp){
 		}
 	}
 }
+uint32_t RdmaHw::NicIdxFor(uint32_t src, uint32_t dest, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport){
+	Ptr<RdmaQueuePair> qp = CreateObject<RdmaQueuePair>(pg, sip, dip, sport, dport);
+	qp->SetSrc(src);
+	qp->SetDest(dest);
+	return GetNicIdxOfQp(qp);
+}
+
 uint64_t RdmaHw::GetQpKey(uint32_t dip, uint16_t sport, uint16_t pg){
 	return ((uint64_t)dip << 32) | ((uint64_t)sport << 16) | (uint64_t)pg;
 }
@@ -283,6 +290,7 @@ void RdmaHw::AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t si
 	qp->SetVarWin(m_var_win);
 	qp->SetAppNotifyCallback(notifyAppFinish);
 	qp->SetAppSentCallback(notifyAppSent);
+	qp->m_msgs.push_back({size, size, Simulator::Now(), notifyAppFinish}); // FIX-025
 	// add qp
 	uint32_t nic_idx = GetNicIdxOfQp(qp);
 
@@ -322,6 +330,24 @@ void RdmaHw::DeleteQueuePair(Ptr<RdmaQueuePair> qp){
 	uint64_t key = GetQpKey(qp->dip.Get(), qp->sport, qp->m_pg);
 	m_qpMap.erase(key);
 	last_qp_rate.erase(key);
+}
+
+void RdmaHw::PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport, uint32_t win, uint64_t baseRtt, Callback<void> notifyFinish){
+	Ptr<RdmaQueuePair> qp = GetQp(dip.Get(), sport, pg);
+	if (qp == NULL){
+		AddQueuePair(src, dest, 0, size, pg, sip, dip, sport, dport, win, baseRtt, notifyFinish, MakeNullCallback<void>());
+		return;
+	}
+	// a qp in m_qpMap has unacknowledged data, so it is still in its NIC's qp group
+	NS_ASSERT(!qp->IsFinished() && qp->m_src == src && qp->m_dest == dest);
+	qp->m_size += size;
+	qp->m_init_size += size;
+	qp->m_msgs.push_back({qp->m_size, size, Simulator::Now(), notifyFinish});
+	uint32_t nic_idx = GetNicIdxOfQp(qp);
+	if (qp->nvls_enable == 1 && m_node->GetNodeType() == 2)
+		m_nic[nic_idx].dev->SwitchAsHostSend();
+	else
+		m_nic[nic_idx].dev->TriggerTransmit();
 }
 
 Ptr<RdmaRxQueuePair> RdmaHw::GetRxQp(uint32_t sip, uint32_t dip, uint16_t sport, uint16_t dport, uint16_t pg, bool create){
@@ -387,18 +413,28 @@ void RdmaHw::DeleteRxQp(uint32_t dip, uint16_t pg, uint16_t dport){
 
 int RdmaHw::SendPacketComplete(Ptr<Packet> p, CustomHeader &ch)
 {
+	if (ch.l3Prot != 0x11) // FIX-025: data packets only
+		return 0;
 	uint16_t qIndex = ch.udp.pg;
 	uint16_t port = ch.udp.sport;
-	uint32_t seq = ch.udp.seq;
-	// uint8_t cnp = (ch.flags >> qbbHeader::FLAG_CNP) & 1;
-	// int i;
+	uint64_t seq = ch.udp.seq;
 	Ptr<RdmaQueuePair> qp = GetQp(ch.dip, port, qIndex);
 	if (qp == NULL)
 	{
 		return 0;
 	}
-	uint32_t nic_idx = GetNicIdxOfQp(qp);
-	Ptr<QbbNetDevice> dev = m_nic[nic_idx].dev;
+	// FIX-025: a message is sent when its last packet leaves the NIC (it was: when any packet under 9000 B did,
+	// i.e. the first packet once the payload is 4096 B). Packets of one message start at its first byte and
+	// carry m_mtu bytes except the last, so the last one is the packet with seq + m_mtu >= end. A packet sent
+	// again after a NACK belongs to a message that was already reported and fails seq >= start.
+	if (qp->m_msgsSent >= qp->m_msgsDone + qp->m_msgs.size())
+		return 0;
+	const RdmaQueuePair::Msg &m = qp->m_msgs[qp->m_msgsSent - qp->m_msgsDone];
+	if (seq < m.end - m.size || seq + m_mtu < m.end)
+		return 0;
+	qp->m_msgsSent++;
+	qp->m_cbMsgSize = m.size;
+	qp->m_cbMsgStart = m.start;
 	SendComplete(qp);
 	// FIX(plan06): C4 returns explicitly after SendComplete to avoid undefined
 	// behavior at the stack-trace exit path / C4 在 gdb 栈显示的退出路径上显式返回，避免非 void 函数未返回的未定义行为。
@@ -532,6 +568,9 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch){
 			uint64_t goback_seq = seq / m_chunk * m_chunk;
 			qp->Acknowledge(goback_seq);
 		}
+		// FIX-025: messages that are acknowledged while the qp still has data; the last one completes the qp
+		while (qp->m_msgs.size() > 1 && qp->snd_una >= qp->m_msgs.front().end)
+			MsgComplete(qp);
 		if (qp->IsFinished()){
 			QpComplete(qp);
 		}
@@ -640,14 +679,36 @@ void RdmaHw::QpComplete(Ptr<RdmaQueuePair> qp){
 		Simulator::Cancel(qp->mlx.m_rpTimer);
 	}
 
+	// FIX-025: the qp's last message
+	NS_ASSERT(qp->m_msgs.size() == 1);
+	RdmaQueuePair::Msg m = qp->m_msgs.front();
+	qp->m_msgs.pop_front();
+	qp->m_msgsDone++;
+	qp->m_cbMsgSize = m.size;
+	qp->m_cbMsgStart = m.start;
+	qp->m_cbQpDone = true;
+
 	// This callback will log info
 	// It may also delete the rxQp on the receiver
 	m_qpCompleteCallback(qp);
 
-	qp->m_notifyAppFinish();
+	if (!m.notifyFinish.IsNull())
+		m.notifyFinish();
 
 	// delete the qp
 	DeleteQueuePair(qp);
+}
+
+void RdmaHw::MsgComplete(Ptr<RdmaQueuePair> qp){
+	RdmaQueuePair::Msg m = qp->m_msgs.front();
+	qp->m_msgs.pop_front();
+	qp->m_msgsDone++;
+	qp->m_cbMsgSize = m.size;
+	qp->m_cbMsgStart = m.start;
+	qp->m_cbQpDone = false;
+	m_qpCompleteCallback(qp);
+	if (!m.notifyFinish.IsNull())
+		m.notifyFinish();
 }
 
 void RdmaHw::SetLinkDown(Ptr<QbbNetDevice> dev){
@@ -687,7 +748,7 @@ void RdmaHw::RedistributeQp(){
 }
 
 Ptr<Packet> RdmaHw::GetNxtPacket(Ptr<RdmaQueuePair> qp){
-	uint64_t payload_size = qp->GetBytesLeft();
+	uint64_t payload_size = qp->MsgEnd(qp->snd_nxt) - qp->snd_nxt; // FIX-025: the bytes left of the current message
 	if ((uint64_t)m_mtu < payload_size)
 		payload_size = m_mtu;
 	Ptr<Packet> p = Create<Packet> ((uint32_t)payload_size);

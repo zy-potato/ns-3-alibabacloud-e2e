@@ -30,6 +30,7 @@ NS_LOG_COMPONENT_DEFINE("BEgressQueue");
 namespace ns3 {
 
 	NS_OBJECT_ENSURE_REGISTERED(BEgressQueue);
+	bool BEgressQueue::s_strictPriority = false; // FIX-029
 
 	TypeId BEgressQueue::GetTypeId(void)
 	{
@@ -110,7 +111,16 @@ namespace ns3 {
 		}
 		else
 		{
-			if (!found)
+			if (!found && s_strictPriority) // FIX-029
+			{
+				for (qIndex = 1; qIndex < qCnt; qIndex++)
+					if (!paused[qIndex] && m_queues[qIndex]->GetNPackets() > 0)
+					{
+						found = true;
+						break;
+					}
+			}
+			else if (!found)
 			{
 				for (qIndex = 1; qIndex <= qCnt; qIndex++)
 				{

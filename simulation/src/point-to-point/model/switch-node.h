@@ -45,6 +45,8 @@ public:
 	static TypeId GetTypeId (void);
 	SwitchNode();
 	void SetEcmpSeed(uint32_t seed);
+	// FIX-028: the egress device a data packet (sip, dip, sport, dport) takes here, as GetOutDev; -1 when no route
+	int EcmpEgress(uint32_t sip, uint32_t dip, uint16_t sport, uint16_t dport);
 	void SetPintStream(int64_t stream);
 	void AddTableEntry(Ipv4Address &dstAddr, uint32_t intf_idx);
 	void ClearTable();

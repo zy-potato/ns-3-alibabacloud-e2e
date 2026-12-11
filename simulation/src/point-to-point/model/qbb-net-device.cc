@@ -53,6 +53,7 @@ NS_LOG_COMPONENT_DEFINE("QbbNetDevice");
 namespace ns3 {
 	
 	uint32_t RdmaEgressQueue::ack_q_idx = 3;
+	bool RdmaEgressQueue::s_strictPriority = false; // FIX-029
 	// RdmaEgressQueue
 	TypeId RdmaEgressQueue::GetTypeId (void)
 	{
@@ -116,6 +117,11 @@ namespace ns3 {
 			if (!paused[qp->m_pg] && qp->GetBytesLeft() > 0 && !qp->IsWinBound()){
 				if (m_qpGrp->Get(idx)->m_nextAvail.GetTimeStep() > Simulator::Now().GetTimeStep()) //not available now
 					continue;
+				if (s_strictPriority){ // FIX-029: keep the first QP (in RR order) of the smallest pg
+					if (res < 0 || qp->m_pg < m_qpGrp->Get(res)->m_pg)
+						res = idx;
+					continue;
+				}
 				res = idx;
 				break;
 			}else if (qp->IsFinished()){
@@ -647,7 +653,7 @@ namespace ns3 {
 				// std::cout<<" net: "<<this<<" QPindex: "<<qIndex<<" GetBytesLeft "<<lastQp->GetBytesLeft()<<" p->GetSize() "<<p->GetSize()<<std::endl;
 				// std::cout<<" net: "<<this<<" p->GetSize() "<<p->GetSize()<<std::endl;
 				// if(9000>=lastQp->GetBytesLeft()){
-				if(p->GetSize()<9000&&p->GetSize()>60){	//增加判断当前packet是否是ack报文的逻辑。
+				if(p->GetSize()>60){	// FIX-025: every data packet; RdmaHw::SendPacketComplete picks each message's last one
 				// if(lastQp->IsFinished()){s
 					// Simulator::Schedule(txTime,&sendfinsh,this);
 					CustomHeader ch(CustomHeader::L2_Header | CustomHeader::L3_Header | CustomHeader::L4_Header);
@@ -694,7 +700,7 @@ namespace ns3 {
 				// std::cout<<" net: "<<this<<" QPindex: "<<qIndex<<" GetBytesLeft "<<lastQp->GetBytesLeft()<<" p->GetSize() "<<p->GetSize()<<std::endl;
 				// std::cout<<" net: "<<this<<" p->GetSize() "<<p->GetSize()<<std::endl;
 				// if(9000>=lastQp->GetBytesLeft()){
-				if(p->GetSize()<9000&&p->GetSize()>60){	//增加判断当前packet是否是ack报文的逻辑。
+				if(p->GetSize()>60){	// FIX-025: every data packet; RdmaHw::SendPacketComplete picks each message's last one
 				// if(lastQp->IsFinished()){s
 					// Simulator::Schedule(txTime,&sendfinsh,this);
 					CustomHeader ch(CustomHeader::L2_Header | CustomHeader::L3_Header | CustomHeader::L4_Header);
