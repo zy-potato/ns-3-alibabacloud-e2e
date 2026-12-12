@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <ns3/simulator.h>
 #include <ns3/simple-seq-ts-header.h>
 #include <ns3/udp-header.h>
@@ -788,6 +789,8 @@ Ptr<Packet> RdmaHw::GetNxtPacket(Ptr<RdmaQueuePair> qp){
 	return p;
 }
 
+bool RdmaHw::s_tokenBucket = true; // FIX-031
+
 void RdmaHw::PktSent(Ptr<RdmaQueuePair> qp, Ptr<Packet> pkt, Time interframeGap){
 	qp->lastPktSize = pkt->GetSize();
 	UpdateNextAvail(qp, interframeGap, pkt->GetSize());
@@ -801,7 +804,16 @@ void RdmaHw::UpdateNextAvail(Ptr<RdmaQueuePair> qp, Time interframeGap, uint32_t
 		gap = qp->m_rate.CalculateBytesTxFs(pkt_size);
 	else
 		gap = qp->m_max_rate.CalculateBytesTxFs(pkt_size);
-	int64_t end = qp->m_txStartFs + interframeGap.GetNanoSeconds() * 1000000 + (int64_t)gap;
+	int64_t step = interframeGap.GetNanoSeconds() * 1000000 + (int64_t)gap;
+	int64_t end;
+	if (s_tokenBucket){
+		// FIX-031: token bucket holding one packet: a packet that started late (behind other qps' packets, a pause)
+		// keeps the qp's schedule, i.e. the next one may start one step after the earliest start this one had; at
+		// most one step is made up (the next start is never before this one's actual start)
+		int64_t sched = qp->m_nextAvail.GetNanoSeconds() * 1000000 + qp->m_txRemFs;
+		end = std::max(sched + step, qp->m_txStartFs);
+	}else
+		end = qp->m_txStartFs + step;
 	qp->m_txRemFs = end % 1000000;
 	qp->m_nextAvail = NanoSeconds(end / 1000000);
 }

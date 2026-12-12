@@ -40,6 +40,10 @@ public:
 	bool m_backto0;
 	bool m_var_win, m_fast_react;
 	bool m_rateBound;
+	// FIX-031: true (NIC_TOKEN_BUCKET 1, the default): a qp is paced by a token bucket holding one packet, so up to one
+	// gap of the time a paced qp waits behind other qps' packets is made up; false: the next packet may start one gap
+	// after the actual start of the last one (the original HPCC simulator), so that wait is lost
+	static bool s_tokenBucket;
 	uint32_t m_total_pause_times; 
 	uint32_t m_paused_times;
 	std::vector<RdmaInterfaceMgr> m_nic; // list of running nic controlled by this RdmaHw
