@@ -91,7 +91,7 @@ public:
 		double rttDiff;
 	} tmly;
 	struct {  // Pronoia (CC_MODE 12): one measurement batch and the state carried between batches
-		uint64_t b0;           // send time of the packet before this batch (ns)
+		int64_t b0;            // send time of the packet before this batch (ns); before 0 for a flow started at 0
 		uint64_t t_upd;        // time of the last rate update (ns)
 		uint64_t una;          // snd_una when the previous ACK was handled
 		uint64_t t_post;       // when a message was last posted to this QP while it had nothing left to send (ns)
