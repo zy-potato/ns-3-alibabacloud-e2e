@@ -29,6 +29,12 @@ TypeId RdmaHw::GetTypeId (void)
 				DataRateValue(DataRate("100Mb/s")),
 				MakeDataRateAccessor(&RdmaHw::m_minRate),
 				MakeDataRateChecker())
+		.AddAttribute("PronoiaKmin", "ECN K_min of the receiver's switch port (bytes), for Pronoia",
+				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_kmin), MakeUintegerChecker<uint32_t>())
+		.AddAttribute("PronoiaKmax", "ECN K_max of the receiver's switch port (bytes), for Pronoia",
+				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_kmax), MakeUintegerChecker<uint32_t>())
+		.AddAttribute("PronoiaPmax", "ECN P_max of the receiver's switch port, for Pronoia",
+				DoubleValue(0.2), MakeDoubleAccessor(&RdmaHw::m_pn_pmax), MakeDoubleChecker<double>())
 		.AddAttribute("Mtu",
 				"Mtu.",
 				UintegerValue(1000),
@@ -318,6 +324,22 @@ void RdmaHw::AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t si
 		qp->tmly.m_curRate = m_bps;
 	}else if (m_cc_mode == 10){
 		qp->hpccPint.m_curRate = m_bps;
+	}else if (m_cc_mode == 12){
+		// Pronoia: start at this flow's share of the wave's bytes into the receiver, C S / B (C / N for N equal flows),
+		// so that the whole wave ends together at B / C; B = S (line rate) when the frontend gave no prior
+		auto it = s_pnPrior.find(std::make_tuple(sip.Get(), dip.Get(), sport));
+		double S = (double)size, B = (it == s_pnPrior.end() || it->second < size) ? S : (double)it->second;
+		double R0 = m_bps.GetBitRate() / (B / S);
+		qp->m_rate = DataRate((uint64_t)R0);
+		uint64_t now = Simulator::Now().GetTimeStep();
+		uint64_t gap = (uint64_t)((m_mtu + CustomHeader::GetStaticWholeHeaderSize() - 12) * 8e9 / qp->m_rate.GetBitRate());
+		qp->pn.b0 = now > gap ? now - gap : 0;  // the batch reference is one pacing gap before the first packet
+		qp->pn.t_upd = now;
+		qp->pn.una = qp->snd_una;
+		qp->pn.p = 0;
+		qp->pn.t_post = 0;
+		qp->pn.n = qp->pn.n_ecn = 0;
+		qp->pn.wire = 0;
 	}
 	// NVLS settings
 	if(nvls_enable == 1) qp->nvls_enable = 1;
@@ -341,6 +363,8 @@ void RdmaHw::PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg
 	}
 	// a qp in m_qpMap has unacknowledged data, so it is still in its NIC's qp group
 	NS_ASSERT(!qp->IsFinished() && qp->m_src == src && qp->m_dest == dest);
+	if (m_cc_mode == 12 && qp->snd_nxt >= qp->m_size)  // Pronoia: the QP had nothing left to send
+		qp->pn.t_post = Simulator::Now().GetTimeStep();
 	qp->m_size += size;
 	qp->m_init_size += size;
 	qp->m_msgs.push_back({qp->m_size, size, Simulator::Now(), notifyFinish});
@@ -601,6 +625,8 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch){
 		HandleAckDctcp(qp, p, ch);
 	}else if (m_cc_mode == 10){
 		HandleAckHpPint(qp, p, ch);
+	}else if (m_cc_mode == 12){
+		HandleAckPronoia(qp, p, ch);
 	}
 	uint32_t sip = ch.sip;
 	uint32_t sid = (sip >> 8) & 0xffff;
@@ -790,6 +816,7 @@ Ptr<Packet> RdmaHw::GetNxtPacket(Ptr<RdmaQueuePair> qp){
 }
 
 bool RdmaHw::s_tokenBucket = true; // FIX-031
+std::map<std::tuple<uint32_t, uint32_t, uint16_t>, uint64_t> RdmaHw::s_pnPrior;
 
 void RdmaHw::PktSent(Ptr<RdmaQueuePair> qp, Ptr<Packet> pkt, Time interframeGap){
 	qp->lastPktSize = pkt->GetSize();
@@ -1370,6 +1397,77 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
                                qp->hpccPint.m_lastUpdateSeq = next_seq; //+ rand() % 2 * m_mtu;
                }
        }
+}
+
+/******************************
+ * Pronoia (CC_MODE 12). Notation follows Pronoia's design document:
+ *   per batch (>= W of ACKs and >= 3 ACKs), from its first and last packet:
+ *     d   = queueing delay of the last packet, capped by what the ECN marks can confirm
+ *     rho = 1 + slope of the queueing delay        (aggregate arrival rate / C)
+ *     r   = my send rate,  T = loop delay (first send of the batch -> now)
+ *     u   = 1 - (d - D) / T, held at 1 while 0 < d <= D       (D = K_min / C, the target queue)
+ *     R   = u * r / rho;  on an increase step (u >= 1, u >= rho): R >= current rate, + a*C per base loop
+ *   Literature parameters: W = RTT0 / 2, 3 ACKs, a = 0.001 (OSCAR); g = 1/16 (DCTCP).
+ *****************************/
+static const double PN_W = 0.5, PN_A = 0.001, PN_G = 1.0 / 16;
+static const uint32_t PN_N_MIN = 3;
+
+// largest forward queueing delay (ns) the ECN marks can confirm: inverse of the RED curve (marks at dequeue)
+double RdmaHw::PronoiaEcnCap(Ptr<RdmaQueuePair> qp, double f, double C){
+	qp->pn.p += PN_G * (f - qp->pn.p);
+	double p = (f >= m_pn_pmax) ? 1.0 : std::max(f, qp->pn.p);
+	if (p >= m_pn_pmax)
+		return 1e18;
+	double kmin = m_pn_kmin * 8e9 / C, kmax = m_pn_kmax * 8e9 / C;
+	return kmin + p / m_pn_pmax * (kmax - kmin);
+}
+
+void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch){
+	auto &s = qp->pn;
+	uint64_t now = Simulator::Now().GetTimeStep();
+	uint64_t ts = ch.ack.ih.ts;                                  // send time of the acknowledged packet
+	double delay = std::max(0.0, (double)now - (double)ts - (double)qp->m_baseRtt);
+	uint64_t acked = qp->snd_una > s.una ? qp->snd_una - s.una : 0;
+	s.una = qp->snd_una;
+	// header bytes of a data packet as GetNxtPacket builds it: PPP (2 B, not Ethernet's 14 B) + IPv4 + UDP + SeqTs
+	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize() - 12;
+	if (s.n == 0){
+		s.x1 = ts; s.y1 = delay; s.a1 = now;
+	}
+	s.x2 = ts; s.y2 = delay;
+	s.n++;
+	s.n_ecn += (ch.ack.flags >> qbbHeader::FLAG_CNP) & 1;
+	s.wire += acked + (acked + m_mtu - 1) / m_mtu * hdr;
+	if ((double)(now - s.a1) < PN_W * qp->m_baseRtt || s.n < PN_N_MIN || s.x2 <= s.b0)
+		return;
+
+	double C = qp->m_max_rate.GetBitRate();
+	// a message posted to a QP with nothing left to send (persistent QPs, FIX-025) leaves a send pause before this
+	// batch: the reference is then one mean sending interval of the batch before its first packet
+	if (s.t_post > s.b0 && s.x1 >= s.t_post)
+		s.b0 = s.x1 - (s.x2 - s.x1) / (s.n - 1);
+	// 1. measure
+	double cap = PronoiaEcnCap(qp, (double)s.n_ecn / s.n, C);
+	double d = std::min(s.y2, cap);
+	double r = s.wire * 8e9 / (double)(s.x2 - s.b0);
+	double rho = (s.y1 > cap || s.y2 > cap || s.x2 <= s.x1) ? 1.0 : 1.0 + (d - s.y1) / (double)(s.x2 - s.x1);
+	rho = std::max(rho, r / C);
+	double T = (double)(now - s.b0);
+	// 2. decide the target load
+	double D = m_pn_kmin * 8e9 / C;                              // target queue (ns)
+	double pkt = (m_mtu + hdr) * 8e9 / C;                        // one packet (ns)
+	double u = (d > pkt && d <= D) ? 1.0 : 1.0 - (d - D) / T;
+	// 3. set the rate
+	double R = u * r / rho;
+	if (u >= std::max(1.0, rho))
+		R = std::max((double)qp->m_rate.GetBitRate(), R) + PN_A * C * std::min((double)(now - s.t_upd), T) / ((1 + PN_W) * qp->m_baseRtt);
+	R = std::min(C, std::max((double)m_minRate.GetBitRate(), R));
+	ChangeRate(qp, DataRate((uint64_t)R));
+
+	s.t_upd = now;
+	s.b0 = s.x2;
+	s.n = s.n_ecn = 0;
+	s.wire = 0;
 }
 
 }

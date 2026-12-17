@@ -90,6 +90,17 @@ public:
 		uint64_t lastRtt;
 		double rttDiff;
 	} tmly;
+	struct {  // Pronoia (CC_MODE 12): one measurement batch and the state carried between batches
+		uint64_t b0;           // send time of the packet before this batch (ns)
+		uint64_t t_upd;        // time of the last rate update (ns)
+		uint64_t una;          // snd_una when the previous ACK was handled
+		uint64_t t_post;       // when a message was last posted to this QP while it had nothing left to send (ns)
+		double p;              // EWMA of the ECN mark fraction
+		uint32_t n, n_ecn;     // ACKs and ECN-echoing ACKs in this batch
+		uint64_t wire;         // bytes acknowledged in this batch, as sent on the wire (payload + headers)
+		uint64_t x1, x2, a1;   // send time of the first and last packet, arrival of the first ACK (ns)
+		double y1, y2;         // queueing delay of the first and last packet (ns)
+	} pn;
 	struct{
 		uint64_t m_lastUpdateSeq;
 		uint32_t m_caState;

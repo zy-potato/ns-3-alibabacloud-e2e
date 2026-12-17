@@ -9,6 +9,8 @@
 #include "qbb-net-device.h"
 #include <unordered_map>
 #include <set>
+#include <map>
+#include <tuple>
 #include "pint.h"
 
 namespace ns3 {
@@ -185,6 +187,17 @@ public:
 	 *********************/
 	DataRate m_dctcp_rai;
 	void HandleAckDctcp(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
+
+	/*********************
+	 * Pronoia (CC_MODE 12)
+	 ********************/
+	// prior: (sip, dip, sport) -> B, the bytes of the flow's wave into its receiver (this flow included; N S when the
+	// wave is N flows of S bytes); filled by the frontend before flows start
+	static std::map<std::tuple<uint32_t, uint32_t, uint16_t>, uint64_t> s_pnPrior;
+	uint32_t m_pn_kmin, m_pn_kmax;  // ECN thresholds of the receiver's switch port (bytes)
+	double m_pn_pmax;
+	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
+	double PronoiaEcnCap(Ptr<RdmaQueuePair> qp, double f, double C);
 
 	/*********************
 	 * HPCC-PINT
