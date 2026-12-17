@@ -100,6 +100,7 @@ public:
 		uint64_t wire;         // bytes acknowledged in this batch, as sent on the wire (payload + headers)
 		uint64_t x1, x2, a1;   // send time of the first and last packet, arrival of the first ACK (ns)
 		double y1, y2;         // queueing delay of the first and last packet (ns)
+		double r_bar, rho_bar; // PronoiaFair 1: EWMA of r and rho (0 until the first batch)
 	} pn;
 	struct{
 		uint64_t m_lastUpdateSeq;

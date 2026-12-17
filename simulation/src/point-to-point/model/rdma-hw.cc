@@ -35,6 +35,8 @@ TypeId RdmaHw::GetTypeId (void)
 				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_kmax), MakeUintegerChecker<uint32_t>())
 		.AddAttribute("PronoiaPmax", "ECN P_max of the receiver's switch port, for Pronoia",
 				DoubleValue(0.2), MakeDoubleAccessor(&RdmaHw::m_pn_pmax), MakeDoubleChecker<double>())
+		.AddAttribute("PronoiaFair", "Pronoia fair-convergence candidate: 0 the law as designed, 1 smoothed r and rho outside increase steps, 2 a C on every update",
+				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_fair), MakeUintegerChecker<uint32_t>(0, 2))
 		.AddAttribute("Mtu",
 				"Mtu.",
 				UintegerValue(1000),
@@ -340,6 +342,7 @@ void RdmaHw::AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t si
 		qp->pn.t_post = 0;
 		qp->pn.n = qp->pn.n_ecn = 0;
 		qp->pn.wire = 0;
+		qp->pn.r_bar = qp->pn.rho_bar = 0;
 	}
 	// NVLS settings
 	if(nvls_enable == 1) qp->nvls_enable = 1;
@@ -1457,10 +1460,23 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	double D = m_pn_kmin * 8e9 / C;                              // target queue (ns)
 	double pkt = (m_mtu + hdr) * 8e9 / C;                        // one packet (ns)
 	double u = (d > pkt && d <= D) ? 1.0 : 1.0 - (d - D) / T;
+	if (m_pn_fair == 1){                                         // candidate (b): EWMA of r and rho, gain g
+		if (s.rho_bar == 0){
+			s.r_bar = r; s.rho_bar = rho;
+		}else{
+			s.r_bar += PN_G * (r - s.r_bar);
+			s.rho_bar += PN_G * (rho - s.rho_bar);
+		}
+	}
 	// 3. set the rate
+	double ai = PN_A * C * std::min((double)(now - s.t_upd), T) / ((1 + PN_W) * qp->m_baseRtt);  // a C per loop
 	double R = u * r / rho;
 	if (u >= std::max(1.0, rho))
-		R = std::max((double)qp->m_rate.GetBitRate(), R) + PN_A * C * std::min((double)(now - s.t_upd), T) / ((1 + PN_W) * qp->m_baseRtt);
+		R = std::max((double)qp->m_rate.GetBitRate(), R) + ai;
+	else if (m_pn_fair == 1)
+		R = u * s.r_bar / s.rho_bar;
+	else if (m_pn_fair == 2)                                     // candidate (c): a C on every update (OSCAR Alg. 2 line 11)
+		R += ai;
 	R = std::min(C, std::max((double)m_minRate.GetBitRate(), R));
 	ChangeRate(qp, DataRate((uint64_t)R));
 
