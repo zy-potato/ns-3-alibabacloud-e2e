@@ -1,6 +1,7 @@
 #ifndef RDMA_HW_H
 #define RDMA_HW_H
 
+#include <cstdio>
 #include <ns3/rdma.h>
 #include <ns3/rdma-queue-pair.h>
 #include <ns3/node.h>
@@ -196,6 +197,8 @@ public:
 	static std::map<std::tuple<uint32_t, uint32_t, uint16_t>, uint64_t> s_pnPrior;
 	uint32_t m_pn_kmin, m_pn_kmax;  // ECN thresholds of the receiver's switch port (bytes)
 	double m_pn_pmax;
+	static FILE *s_pnTrace;  // PRONOIA_TRACE 1: per-batch trace of the control law (pronoia_trace.txt), else null
+	uint32_t m_pn_wire;  // 1: whole data-packet header in the measured rate (stage 4); 0: the first patch's 44 B
 	uint32_t m_pn_fair;  // fair-convergence candidates (Pronoia stage 3): 0 the law as designed, 1 (b), 2 (c)
 	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
 	double PronoiaEcnCap(Ptr<RdmaQueuePair> qp, double f, double C);
