@@ -198,7 +198,13 @@ public:
 	uint32_t m_pn_kmin, m_pn_kmax;  // ECN thresholds of the receiver's switch port (bytes)
 	double m_pn_pmax;
 	static FILE *s_pnTrace;  // PRONOIA_TRACE 1: per-batch trace of the control law (pronoia_trace.txt), else null
-	uint32_t m_pn_wire;  // 1 (default): whole data-packet header in the measured rate; 0: the first patch's 44 B
+	// PRONOIA_TRACE 2 also writes every ACK, flow start and post to pronoia_acks.txt with the ACK's reverse-path time
+	// (receiver's ACK generation -> sender), for the batch-by-batch comparison with the reference implementation and
+	// for the reverse delay; read only, nothing is written back into the simulation
+	static FILE *s_pnAcks;
+	static std::map<std::tuple<uint32_t, uint32_t, uint16_t, uint64_t>, uint64_t> s_pnAckGen;  // (sip, dip, sport, ts) -> ACK sent
+	static uint64_t s_pnNetRtt;  // the network's largest base RTT (ns; SimAI maxRtt), for PRONOIA_FAIR 25
+	uint32_t m_pn_wire;  // 1 (default): whole data-packet header in the measured rate; 0: the first patch's 48 B (12 B less)
 	uint32_t m_pn_fair;  // fair-convergence candidates (Pronoia stage 3): 0 the law as designed, 1 (b), 2 (c)
 	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
 	double PronoiaEcnCap(Ptr<RdmaQueuePair> qp, double f, double C);

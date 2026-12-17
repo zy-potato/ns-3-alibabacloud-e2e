@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <mutex>
+static std::mutex s_pnTraceMutex;  // Pronoia PRONOIA_TRACE files and the ACK-time map (MTP threads)
 
 namespace ns3{
 
@@ -38,10 +39,10 @@ TypeId RdmaHw::GetTypeId (void)
 				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_kmax), MakeUintegerChecker<uint32_t>())
 		.AddAttribute("PronoiaPmax", "ECN P_max of the receiver's switch port, for Pronoia",
 				DoubleValue(0.2), MakeDoubleAccessor(&RdmaHw::m_pn_pmax), MakeDoubleChecker<double>())
-		.AddAttribute("PronoiaWire", "Pronoia: 1 counts the whole 56-byte header of a data packet (PPP 14 B in this ns-3) in the measured rate (default), 0 the 44 bytes of the first patch",
+		.AddAttribute("PronoiaWire", "Pronoia: 1 counts the whole header of a data packet (60 B: PPP 14, IPv4 20, UDP 8, SeqTs with INT ts 18) in the measured rate (default), 0 the first patch's count, 12 B less (48 B)",
 				UintegerValue(1), MakeUintegerAccessor(&RdmaHw::m_pn_wire), MakeUintegerChecker<uint32_t>(0, 1))
 		.AddAttribute("PronoiaFair", "Pronoia fair-convergence candidate: 0 the law as designed, 1 smoothed r and rho outside increase steps, 2 a C on every update",
-				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_fair), MakeUintegerChecker<uint32_t>(0, 22))
+				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_fair), MakeUintegerChecker<uint32_t>(0, 28))
 		.AddAttribute("Mtu",
 				"Mtu.",
 				UintegerValue(1000),
@@ -349,6 +350,11 @@ void RdmaHw::AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t si
 		qp->pn.n = qp->pn.n_ecn = 0;
 		qp->pn.wire = 0;
 		qp->pn.r_bar = qp->pn.rho_bar = 0;
+		if (s_pnAcks){  // PRONOIA_TRACE 2: flow start (rate, batch reference, C, base RTT)
+			std::lock_guard<std::mutex> lk(s_pnTraceMutex);
+			fprintf(s_pnAcks, "S %lu %u %u %u %.17g %ld %lu %lu\n", now, m_node->GetId(), dip.Get(), sport, (double)qp->m_rate.GetBitRate(),
+				qp->pn.b0, m_bps.GetBitRate(), baseRtt);
+		}
 	}
 	// NVLS settings
 	if(nvls_enable == 1) qp->nvls_enable = 1;
@@ -372,8 +378,13 @@ void RdmaHw::PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg
 	}
 	// a qp in m_qpMap has unacknowledged data, so it is still in its NIC's qp group
 	NS_ASSERT(!qp->IsFinished() && qp->m_src == src && qp->m_dest == dest);
-	if (m_cc_mode == 12 && qp->snd_nxt >= qp->m_size)  // Pronoia: the QP had nothing left to send
+	if (m_cc_mode == 12 && qp->snd_nxt >= qp->m_size){  // Pronoia: the QP had nothing left to send
 		qp->pn.t_post = Simulator::Now().GetTimeStep();
+		if (s_pnAcks){
+			std::lock_guard<std::mutex> lk(s_pnTraceMutex);
+			fprintf(s_pnAcks, "P %lu %u %u %u\n", qp->pn.t_post, m_node->GetId(), qp->dip.Get(), qp->sport);
+		}
+	}
 	qp->m_size += size;
 	qp->m_init_size += size;
 	qp->m_msgs.push_back({qp->m_size, size, Simulator::Now(), notifyFinish});
@@ -528,6 +539,10 @@ int RdmaHw::ReceiveUdp(Ptr<Packet> p, CustomHeader &ch){
 		// send
 		uint32_t nic_idx = GetNicIdxOfRxQp(rxQp);
 		m_nic[nic_idx].dev->RdmaEnqueueHighPrioQ(newp);
+		if (s_pnAcks && x == 1){  // PRONOIA_TRACE 2: when this ACK left the receiver (reverse-path time at the sender)
+			std::lock_guard<std::mutex> lk(s_pnTraceMutex);
+			s_pnAckGen[std::make_tuple(ch.sip, ch.dip, ch.udp.sport, (uint64_t)ch.udp.ih.ts)] = Simulator::Now().GetTimeStep();
+		}
 		// 发送给目标 NVSwitch 的报文
 		if(did == m_node->GetId() && m_node->GetNodeType() == 2 && ch.m_tos == 4) m_nic[nic_idx].dev->SwitchAsHostSend();
 		else m_nic[nic_idx].dev->TriggerTransmit();
@@ -827,7 +842,9 @@ Ptr<Packet> RdmaHw::GetNxtPacket(Ptr<RdmaQueuePair> qp){
 bool RdmaHw::s_tokenBucket = true; // FIX-031
 std::map<std::tuple<uint32_t, uint32_t, uint16_t>, uint64_t> RdmaHw::s_pnPrior;
 FILE *RdmaHw::s_pnTrace = nullptr;
-static std::mutex s_pnTraceMutex;
+FILE *RdmaHw::s_pnAcks = nullptr;
+std::map<std::tuple<uint32_t, uint32_t, uint16_t, uint64_t>, uint64_t> RdmaHw::s_pnAckGen;
+uint64_t RdmaHw::s_pnNetRtt = 0;
 
 void RdmaHw::PktSent(Ptr<RdmaQueuePair> qp, Ptr<Packet> pkt, Time interframeGap){
 	qp->lastPktSize = pkt->GetSize();
@@ -1441,8 +1458,19 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	uint64_t acked = qp->snd_una > s.una ? qp->snd_una - s.una : 0;
 	s.una = qp->snd_una;
 	// header bytes of a data packet as GetNxtPacket builds it: PPP + IPv4 + UDP + SeqTs. PronoiaWire 1: PppHeader is
-	// 14 B in this ns-3 (GetStaticWholeHeaderSize, 56 B in all); 0: the first patch's 44 B (r 0.29 % low at 4 KB)
+	// 14 B in this ns-3 (GetStaticWholeHeaderSize: 60 B in all with SeqTs 8 + 2 + INT ts 8); 0: the first patch's 48 B (r 0.29 % low at 4 KB)
 	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize() - (m_pn_wire ? 0 : 12);
+	if (s_pnAcks){  // PRONOIA_TRACE 2: every ACK as the control law receives it; rev: receiver's ACK -> now (-1: unknown)
+		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
+		auto it = s_pnAckGen.find(std::make_tuple(qp->sip.Get(), qp->dip.Get(), qp->sport, ts));
+		int64_t rev = -1;
+		if (it != s_pnAckGen.end()){
+			rev = (int64_t)now - (int64_t)it->second;
+			s_pnAckGen.erase(it);
+		}
+		fprintf(s_pnAcks, "A %lu %u %u %u %lu %u %lu %ld\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, ts,
+			(ch.ack.flags >> qbbHeader::FLAG_CNP) & 1, acked, rev);
+	}
 	if (m_pn_fair >= 4 && m_pn_fair != 8 && m_pn_fair != 10 && s.n == 0 && ts < s.t_upd){  // candidates 4-7, 9, 11, 12: a batch holds only packets sent
 		s.b0 = std::max(s.b0, (int64_t)ts);                              // after the last rate update (one update per loop)
 		return;
@@ -1467,7 +1495,12 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	double d = std::min(s.y2, cap);
 	double r = s.wire * 8e9 / (double)((int64_t)s.x2 - s.b0);
 	double rho = (s.y1 > cap || s.y2 > cap || s.x2 <= s.x1) ? 1.0 : 1.0 + (d - s.y1) / (double)(s.x2 - s.x1);
+	// step-3 candidates as combinations (23-28): E empty-queue probe (23-28), H slope extrapolated no further than its
+	// span (24, 25, 28), K target at most half the network's base BDP (25-28), A the a C term on every update (27, 28)
+	const bool pnH = m_pn_fair == 24 || m_pn_fair == 25 || m_pn_fair == 28, pnK = m_pn_fair >= 25, pnA = m_pn_fair >= 27;
 	double D = m_pn_kmin * 8e9 / C;                              // target queue (ns)
+	if (pnK && s_pnNetRtt > 0)                       // 25: at most half the network's base BDP (OSCAR NSDI'26
+		D = std::min(D, 0.5 * (double)s_pnNetRtt);              // 4 and A.2: D_target = 1.5 RTT_base), whatever K_min is
 	double pkt = (m_mtu + hdr) * 8e9 / C;                        // one packet (ns)
 	if (m_pn_fair == 3 && std::fabs(d - s.y1) <= pkt)            // candidate (d): a change within one packet is not a measured slope
 		rho = 1.0;
@@ -1490,7 +1523,9 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 			Di = pkt + (D - pkt) * (1 - r / (rho * C));         // up to one packet counts as an empty queue, as in the law
 		// 15, 16: the queue the new rate meets: the last packet saw d when it reached the queue at x2 + f; the new rate
 		// reaches it at now + f; in between the arrivals stay at rho C, so the queue moves by (rho - 1) (now - x2)
-		double dq = (m_pn_fair == 19 || m_pn_fair >= 21) ? std::max(0.0, d + (std::max(rho_m, r / C) - 1) * (double)(now - s.x2))
+		// 24, 25: the slope is extrapolated no further than the span it was measured over, x2 - x1
+		double horizon = pnH ? std::min((double)(now - s.x2), (double)(s.x2 - s.x1)) : (double)(now - s.x2);
+		double dq = (m_pn_fair == 19 || m_pn_fair >= 21) ? std::max(0.0, d + (std::max(rho_m, r / C) - 1) * horizon)
 		          : (m_pn_fair >= 15) ? std::max(0.0, d + (rho - 1) * (double)(now - s.x2)) : d;
 		bool loop_at_target = m_pn_fair == 13 || m_pn_fair == 14 || m_pn_fair == 15;
 		if (dq <= D)                                             // 13-15: the new rate is in force for the loop at the target
@@ -1502,8 +1537,10 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 		if (m_pn_fair >= 17){                                    // 17, 18: the new rate is in force for one loop at the larger of
 			double Dt = (m_pn_fair == 18 || dq <= D) ? Di : D;  // the queue it meets and the target, T - d + max(Dt, dq) (> 0,
 			u = 1.0 + (Dt - dq) / (T - d + std::max(Dt, dq));  // so u > 0); 18: the target is the share point everywhere
-			if (m_pn_fair == 22)                                 // 22: 21, and the other flows' updates since x2 are not seen yet:
+			if (m_pn_fair >= 22)                                 // 22: 21, and the other flows' updates since x2 are not seen yet:
 				u = 1.0 + (Dt - dq) / (T - d + std::max(Dt, dq) + (double)(now - s.x2));  // the gain over that lag as well
+			if (m_pn_fair >= 23 && d <= pkt)                     // 23-25: an empty queue (up to one packet, as in the law) shows
+				u = 1.0 + (D - d) / (T - d + D);                // no share: probe to D over the loop at D (13), as the law probes
 		}
 	}
 	if (m_pn_fair == 11){                                        // candidate 11: every queue below a flow's share point of
@@ -1525,7 +1562,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	}
 	// 3. set the rate
 	double ai = PN_A * C * std::min((double)(now - s.t_upd), T) / ((1 + PN_W) * qp->m_baseRtt);  // a C per loop
-	if (m_pn_fair >= 9)                                          // candidates 9-12: no additive term (the share point equalizes)
+	if (m_pn_fair >= 9 && !pnA)                                  // candidates 9-26: no additive term (the share point equalizes)
 		ai = 0;
 	if (m_pn_fair == 6)                                          // candidate 6: one packet per loop (TCP/DCTCP additive increase)
 		ai = (m_mtu + hdr) * 8e9 / ((1 + PN_W) * qp->m_baseRtt) * std::min((double)(now - s.t_upd), T) / ((1 + PN_W) * qp->m_baseRtt);
@@ -1534,7 +1571,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 		R = std::max((double)qp->m_rate.GetBitRate(), R) + ai;
 	else if (m_pn_fair == 1)
 		R = u * s.r_bar / s.rho_bar;
-	else if (m_pn_fair == 2 || m_pn_fair == 5)                   // candidate (c): a C on every update (OSCAR Alg. 2 line 11)
+	else if (m_pn_fair == 2 || m_pn_fair == 5 || pnA)            // candidate (c), 27, 28: a C on every update (OSCAR Alg. 2 line 11)
 		R += ai;
 	R = std::min(C, std::max((double)m_minRate.GetBitRate(), R));
 	if (s_pnTrace){  // PRONOIA_TRACE 1: one line per batch (diagnosis only; writes nothing back into the simulation)
