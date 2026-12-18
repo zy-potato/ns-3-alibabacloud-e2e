@@ -205,7 +205,7 @@ public:
 	static FILE *s_pnAcks;
 	// receiver time of each ACK for the trace when ACKs do not carry it (PRONOIA_TRACE 2 with PRONOIA_OWD 0); never
 	// read by the control law
-	static std::map<std::tuple<uint32_t, uint32_t, uint16_t, uint64_t>, uint64_t> s_pnAckGen;  // (sip, dip, sport, ts) -> ACK sent
+	static std::map<std::tuple<uint32_t, uint32_t, uint16_t, uint64_t>, uint64_t> s_pnAckGen;  // (sip, dip, sport, ACK seq) -> ACK sent
 	static uint64_t s_pnNetRtt;  // the network's largest base RTT (ns; SimAI maxRtt), for PRONOIA_FAIR 25
 	// PRONOIA_OWD 1 (default since T4): Pronoia measures the forward one-way queueing delay = receiver time - send time
 	// - forward base delay of the host pair (s_pnFwdBase, from the topology like the base RTT). The receiver writes
@@ -217,6 +217,10 @@ public:
 	// sent everything) restarts it as a new flow at C S / B; 2: also the pace cap M per message (the wave's ideal end
 	// t_dl, moved on by B / C for a message posted to a busy QP). 0: collective messages carry no prior
 	static uint32_t s_pnColl;
+	// PRONOIA_TX_TS (T5 A): 1 (default) the send time of an acknowledged packet comes from the sender's own record
+	// (RdmaQueuePair::pn.tx; data packets carry no timestamp, 52 B of headers); 0 data packets also carry it (INT TS mode,
+	// 60 B, ACK echoes it) and every ACK checks that the two are equal
+	static uint32_t s_pnTxTs;
 	uint32_t m_pn_wire;  // 1 (default): whole data-packet header in the measured rate; 0: the first patch's 48 B (12 B less)
 	uint32_t m_pn_fair;  // fair-convergence candidates (Pronoia stage 3): 0 the law as designed, 1 (b), 2 (c)
 	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);

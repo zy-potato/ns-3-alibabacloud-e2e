@@ -102,6 +102,8 @@ public:
 		double y1, y2;         // queueing delay of the first and last packet (ns)
 		double r_bar, rho_bar; // PronoiaFair 1: EWMA of r and rho (0 until the first batch)
 		uint64_t t_dl;         // PronoiaFair 29: the wave's ideal end, start + B (wire) / C; 0: none (no prior, or a later message)
+		std::deque<std::pair<uint64_t, uint64_t>> tx;  // packets in flight, in send order: (sequence number after the packet,
+		                       // send time in ns); the sender keeps its send times (TIMELY 3.1, Swift 3.2), ACKs carry none
 	} pn;
 	struct{
 		uint64_t m_lastUpdateSeq;
