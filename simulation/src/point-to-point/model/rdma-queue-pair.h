@@ -104,6 +104,11 @@ public:
 		uint64_t t_dl;         // PronoiaFair 29: the wave's ideal end, start + B (wire) / C; 0: none (no prior, or a later message)
 		std::deque<std::pair<uint64_t, uint64_t>> tx;  // packets in flight, in send order: (sequence number after the packet,
 		                       // send time in ns); the sender keeps its send times (TIMELY 3.1, Swift 3.2), ACKs carry none
+		double y_rev;          // reverse-path queueing of the latest ACK (ns; PRONOIA_OWD 1), for the window (PRONOIA_WIN)
+		uint32_t c2n;          // PronoiaFair 31 (C2): ACKs in the batch of skipped ACKs (sent before the last update)
+		uint64_t c2x1, c2a1, c2wire;  // its first packet's send time, first ACK's arrival, bytes on the wire
+		double c2y1;           // its first packet's queueing delay
+		int64_t c2b0;          // send time of the packet before it
 	} pn;
 	struct{
 		uint64_t m_lastUpdateSeq;

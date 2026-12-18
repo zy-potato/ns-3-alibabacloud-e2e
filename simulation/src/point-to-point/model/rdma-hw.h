@@ -221,6 +221,12 @@ public:
 	// (RdmaQueuePair::pn.tx; data packets carry no timestamp, 52 B of headers); 0 data packets also carry it (INT TS mode,
 	// 60 B, ACK echoes it) and every ACK checks that the two are equal
 	static uint32_t s_pnTxTs;
+	// PRONOIA_WIN (T5 C1): 0 no window (default); 1 max(R (T0 + D), C T0) + R y_rev (OSCAR NSDI'26 Alg. 2 line 12, plus
+	// the ACK's reverse queueing); 2 R (T0 + D) + R y_rev; 3 R T0 + R y_rev (HPCC's W = B T scaled by R / C)
+	static uint32_t s_pnWin;
+	double PronoiaTarget(double C);                       // D, the target queueing delay (ns)
+	uint32_t PronoiaWin(Ptr<RdmaQueuePair> qp, double R); // the window at rate R (bytes; 0: none)
+	void PronoiaFastDecrease(Ptr<RdmaQueuePair> qp, uint64_t now, uint64_t ts, double y, uint64_t wire, uint32_t hdr);
 	uint32_t m_pn_wire;  // 1 (default): whole data-packet header in the measured rate; 0: the first patch's 48 B (12 B less)
 	uint32_t m_pn_fair;  // fair-convergence candidates (Pronoia stage 3): 0 the law as designed, 1 (b), 2 (c)
 	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
