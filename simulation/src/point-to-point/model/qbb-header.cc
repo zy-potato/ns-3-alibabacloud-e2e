@@ -12,12 +12,12 @@ namespace ns3 {
 	NS_OBJECT_ENSURE_REGISTERED(qbbHeader);
 
 	qbbHeader::qbbHeader(uint16_t pg)
-		: m_pg(pg), sport(0), dport(0), flags(0), m_seq(0)
+		: m_pg(pg), sport(0), dport(0), flags(0), m_seq(0), m_rxTime(0)
 	{
 	}
 
 	qbbHeader::qbbHeader()
-		: m_pg(0), sport(0), dport(0), flags(0), m_seq(0)
+		: m_pg(0), sport(0), dport(0), flags(0), m_seq(0), m_rxTime(0)
 	{}
 
 	qbbHeader::~qbbHeader()
@@ -50,6 +50,9 @@ namespace ns3 {
 	void qbbHeader::SetIntHeader(const IntHeader &_ih){
 		ih = _ih;
 	}
+	void qbbHeader::SetRxTime(uint32_t t){
+		m_rxTime = t;
+	}
 
 	uint16_t qbbHeader::GetPG() const
 	{
@@ -75,6 +78,9 @@ namespace ns3 {
 	uint8_t qbbHeader::GetCnp() const{
 		return (flags >> FLAG_CNP) & 1;
 	}
+	uint32_t qbbHeader::GetRxTime() const{
+		return m_rxTime;
+	}
 
 	TypeId
 		qbbHeader::GetTypeId(void)
@@ -96,7 +102,7 @@ namespace ns3 {
 	}
 	uint32_t qbbHeader::GetSerializedSize(void)  const
 	{
-		return GetBaseSize() + IntHeader::GetStaticSize();
+		return GetBaseSize() + IntHeader::GetStaticSize() + (CustomHeader::ackCarriesRxTime ? sizeof(m_rxTime) : 0);
 	}
 	uint32_t qbbHeader::GetBaseSize() {
 		qbbHeader tmp;
@@ -113,6 +119,10 @@ namespace ns3 {
 
 		// write IntHeader
 		ih.Serialize(i);
+		if (CustomHeader::ackCarriesRxTime){
+			i.Next(IntHeader::GetStaticSize());
+			i.WriteU32(m_rxTime);
+		}
 	}
 
 	uint32_t qbbHeader::Deserialize(Buffer::Iterator start)
@@ -126,6 +136,10 @@ namespace ns3 {
 
 		// read IntHeader
 		ih.Deserialize(i);
+		if (CustomHeader::ackCarriesRxTime){
+			i.Next(IntHeader::GetStaticSize());
+			m_rxTime = i.ReadU32();
+		}
 		return GetSerializedSize();
 	}
 }; // namespace ns3

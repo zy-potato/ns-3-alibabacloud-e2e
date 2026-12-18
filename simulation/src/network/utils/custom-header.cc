@@ -43,7 +43,8 @@ CustomHeader::CustomHeader ()
     ipv4Flags (0),
     m_fragmentOffset (0),
     m_checksum (0),
-    m_headerSize(5*4)
+    m_headerSize(5*4),
+    ackRxTime(0)
 {
 }
 CustomHeader::CustomHeader (uint32_t _headerType)
@@ -60,7 +61,8 @@ CustomHeader::CustomHeader (uint32_t _headerType)
     ipv4Flags (0),
     m_fragmentOffset (0),
     m_checksum (0),
-    m_headerSize(5*4)
+    m_headerSize(5*4),
+    ackRxTime(0)
 {
 }
 
@@ -175,6 +177,10 @@ void CustomHeader::Serialize (Buffer::Iterator start) const{
 		  i.WriteU16(ack.pg);
 		  i.WriteU64(ack.seq);
 		  udp.ih.Serialize(i);
+		  if (ackCarriesRxTime){       // the INT header's Serialize took a copy of the iterator
+			  i.Next(IntHeader::GetStaticSize());
+			  i.WriteU32(ackRxTime);
+		  }
 	  }else if (l3Prot == 0xFE){ // PFC
 		  i.WriteU32 (pfc.time);
 		  i.WriteU32 (pfc.qlen);
@@ -310,8 +316,13 @@ CustomHeader::Deserialize (Buffer::Iterator start)
 		  ack.flags = i.ReadU16();
 		  ack.pg = i.ReadU16();
 		  ack.seq = i.ReadU64();
-		  if (getInt)
+		  if (getInt){
 			  ack.ih.Deserialize(i);
+			  if (ackCarriesRxTime){   // the INT header's Deserialize took a copy of the iterator
+				  i.Next(IntHeader::GetStaticSize());
+				  ackRxTime = i.ReadU32();
+			  }
+		  }
 		  l4Size = GetAckSerializedSize();
 	  }else if (l3Prot == 0xFE){ // PFC
 		  pfc.time = i.ReadU32 ();
@@ -328,8 +339,11 @@ uint8_t CustomHeader::GetIpv4EcnBits (void) const{
 	return m_tos & 0x3;
 }
 
+bool CustomHeader::ackCarriesRxTime = false;
+
 uint32_t CustomHeader::GetAckSerializedSize(void){
-	return sizeof(ack.sport) + sizeof(ack.dport) + sizeof(ack.flags) + sizeof(ack.pg) + sizeof(ack.seq) + IntHeader::GetStaticSize();
+	return sizeof(ack.sport) + sizeof(ack.dport) + sizeof(ack.flags) + sizeof(ack.pg) + sizeof(ack.seq) + IntHeader::GetStaticSize()
+		+ (ackCarriesRxTime ? sizeof(ackRxTime) : 0);
 }
 
 uint32_t CustomHeader::GetUdpHeaderSize(void){

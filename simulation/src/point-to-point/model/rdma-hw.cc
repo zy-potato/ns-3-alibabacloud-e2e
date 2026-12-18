@@ -353,10 +353,11 @@ void RdmaHw::AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t si
 		// the wave's ideal end (Varys MADD: every flow of the wave ends at B / C), on the wire: B + its packets' headers
 		uint32_t hdr0 = CustomHeader::GetStaticWholeHeaderSize() - (m_pn_wire ? 0 : 12);
 		qp->pn.t_dl = now + (uint64_t)((B + std::ceil(B / m_mtu) * hdr0) * 8e9 / m_bps.GetBitRate());
-		if (s_pnAcks){  // PRONOIA_TRACE 2: flow start (rate, batch reference, C, base RTT)
+		if (s_pnAcks){  // PRONOIA_TRACE 2: flow start (rate, batch reference, C, base RTT, wave end, forward base delay)
+			auto fb = s_pnFwdBase.find(std::make_pair(src, dest));
 			std::lock_guard<std::mutex> lk(s_pnTraceMutex);
-			fprintf(s_pnAcks, "S %lu %u %u %u %.17g %ld %lu %lu %lu\n", now, m_node->GetId(), dip.Get(), sport, (double)qp->m_rate.GetBitRate(),
-				qp->pn.b0, m_bps.GetBitRate(), baseRtt, qp->pn.t_dl);
+			fprintf(s_pnAcks, "S %lu %u %u %u %.17g %ld %lu %lu %lu %lu\n", now, m_node->GetId(), dip.Get(), sport, (double)qp->m_rate.GetBitRate(),
+				qp->pn.b0, m_bps.GetBitRate(), baseRtt, qp->pn.t_dl, s_pnOwd && fb != s_pnFwdBase.end() ? fb->second : 0);
 		}
 	}
 	// NVLS settings
@@ -519,6 +520,8 @@ int RdmaHw::ReceiveUdp(Ptr<Packet> p, CustomHeader &ch){
 		seqh.SetSport(ch.udp.dport);
 		seqh.SetDport(ch.udp.sport);
 		seqh.SetIntHeader(ch.udp.ih);
+		if (CustomHeader::ackCarriesRxTime)  // Pronoia one-way delay: when the data packet reached the receiver
+			seqh.SetRxTime((uint32_t)Simulator::Now().GetTimeStep());
 		if (ecnbits)
 			seqh.SetCnp();
 
@@ -544,7 +547,8 @@ int RdmaHw::ReceiveUdp(Ptr<Packet> p, CustomHeader &ch){
 		// send
 		uint32_t nic_idx = GetNicIdxOfRxQp(rxQp);
 		m_nic[nic_idx].dev->RdmaEnqueueHighPrioQ(newp);
-		if ((s_pnAcks || s_pnOwd) && x == 1){  // PRONOIA_TRACE 2 / PRONOIA_OWD: when this ACK left the receiver
+		if (s_pnAcks && !CustomHeader::ackCarriesRxTime && x == 1){  // PRONOIA_TRACE 2 with PRONOIA_OWD 0: the ACK's
+			// receiver time for the trace only (reverse-path time); never read by the control law
 			std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 			s_pnAckGen[std::make_tuple(ch.sip, ch.dip, ch.udp.sport, (uint64_t)ch.udp.ih.ts)] = Simulator::Now().GetTimeStep();
 		}
@@ -1437,12 +1441,16 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 /******************************
  * Pronoia (CC_MODE 12). Notation follows Pronoia's design document:
  *   per batch (>= W of ACKs and >= 3 ACKs), from its first and last packet:
- *     d   = queueing delay of the last packet, capped by what the ECN marks can confirm
+ *     d   = queueing delay of the last packet, capped by what the ECN marks can confirm: forward one-way (receiver
+ *           time carried by the ACK - send time - forward base delay; PRONOIA_OWD 1, default) or RTT - base RTT (0)
  *     rho = 1 + slope of the queueing delay        (aggregate arrival rate / C)
  *     r   = my send rate,  T = loop delay (first send of the batch -> now)
  *     u   = 1 - (d - D) / T, held at 1 while 0 < d <= D       (D = K_min / C, the target queue)
  *     R   = u * r / rho;  on an increase step (u >= 1, u >= rho): R >= current rate, + a*C per base loop
  *   Literature parameters: W = RTT0 / 2, 3 ACKs, a = 0.001 (OSCAR); g = 1/16 (DCTCP).
+ *   This is the law as first designed (PRONOIA_FAIR 0). The default since T4 is PRONOIA_FAIR 29 (structures of the
+ *   candidates below: one update per loop and the share point D (1 - s) as the target (l, 12-22), E an empty queue
+ *   probed to D, K D at most half the network's base BDP, A a C on every update, M no faster than the wave's pace).
  *****************************/
 static const double PN_W = 0.5, PN_A = 0.001, PN_G = 1.0 / 16;
 static const uint32_t PN_N_MIN = 3;
@@ -1462,8 +1470,10 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	uint64_t now = Simulator::Now().GetTimeStep();
 	uint64_t ts = ch.ack.ih.ts;                                  // send time of the acknowledged packet
 	double delay = std::max(0.0, (double)now - (double)ts - (double)qp->m_baseRtt);
-	int64_t t_rx = -1;                                           // when the receiver sent this ACK (TRACE 2 / OWD only)
-	if (s_pnAcks || s_pnOwd){
+	int64_t t_rx = -1;                                           // when the data packet reached the receiver (-1: unknown)
+	if (CustomHeader::ackCarriesRxTime)                          // carried by the ACK: low 32 bits, unwrapped against ts
+		t_rx = (int64_t)ts + (int64_t)(uint32_t)(ch.ackRxTime - (uint32_t)ts);
+	else if (s_pnAcks){                                          // PRONOIA_TRACE 2 with PRONOIA_OWD 0: trace only
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 		auto it = s_pnAckGen.find(std::make_tuple(qp->sip.Get(), qp->dip.Get(), qp->sport, ts));
 		if (it != s_pnAckGen.end()){
@@ -1471,10 +1481,10 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 			s_pnAckGen.erase(it);
 		}
 	}
-	if (s_pnOwd && t_rx >= 0){                                   // forward one-way queueing delay (no reverse path)
+	if (s_pnOwd){                                                // forward one-way queueing delay (no reverse path)
 		auto fb = s_pnFwdBase.find(std::make_pair(qp->m_src, qp->m_dest));  // read only after setup (MTP threads)
-		if (fb != s_pnFwdBase.end())
-			delay = std::max(0.0, (double)t_rx - (double)ts - (double)fb->second);
+		NS_ASSERT_MSG(t_rx >= 0 && fb != s_pnFwdBase.end(), "Pronoia one-way delay: no receiver time or forward base delay");
+		delay = std::max(0.0, (double)t_rx - (double)ts - (double)fb->second);
 	}
 	uint64_t acked = qp->snd_una > s.una ? qp->snd_una - s.una : 0;
 	s.una = qp->snd_una;

@@ -202,11 +202,14 @@ public:
 	// (receiver's ACK generation -> sender), for the batch-by-batch comparison with the reference implementation and
 	// for the reverse delay; read only, nothing is written back into the simulation
 	static FILE *s_pnAcks;
+	// receiver time of each ACK for the trace when ACKs do not carry it (PRONOIA_TRACE 2 with PRONOIA_OWD 0); never
+	// read by the control law
 	static std::map<std::tuple<uint32_t, uint32_t, uint16_t, uint64_t>, uint64_t> s_pnAckGen;  // (sip, dip, sport, ts) -> ACK sent
 	static uint64_t s_pnNetRtt;  // the network's largest base RTT (ns; SimAI maxRtt), for PRONOIA_FAIR 25
-	// PRONOIA_OWD 1 (diagnosis): forward one-way queueing delay = receiver time - send time - forward base delay of the
-	// host pair (s_pnFwdBase, from the topology like the base RTT); the receiver time is the one s_pnAckGen keeps
-	// (a timestamp the ACK would carry; clocks synchronized)
+	// PRONOIA_OWD 1 (default since T4): Pronoia measures the forward one-way queueing delay = receiver time - send time
+	// - forward base delay of the host pair (s_pnFwdBase, from the topology like the base RTT). The receiver writes
+	// the time each data packet reached it into the ACK (CustomHeader::ackCarriesRxTime, 4 B; clocks synchronized,
+	// e.g. PTP); queueing on the ACK's way back no longer counts. 0: RTT - base RTT (as first designed)
 	static uint32_t s_pnOwd;
 	static std::map<std::pair<uint32_t, uint32_t>, uint64_t> s_pnFwdBase;  // (src node, dst node) -> ns
 	uint32_t m_pn_wire;  // 1 (default): whole data-packet header in the measured rate; 0: the first patch's 48 B (12 B less)

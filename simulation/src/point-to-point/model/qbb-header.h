@@ -7,6 +7,7 @@
 #include "ns3/header.h"
 #include "ns3/buffer.h"
 #include "ns3/int-header.h"
+#include "ns3/custom-header.h"
 
 namespace ns3 {
 
@@ -41,6 +42,7 @@ public:
   void SetTs(uint64_t ts);
   void SetCnp();
   void SetIntHeader(const IntHeader &_ih);
+  void SetRxTime(uint32_t t);  // Pronoia one-way delay: serialized only if CustomHeader::ackCarriesRxTime
 
 //Getters
   /**
@@ -53,6 +55,7 @@ public:
   uint16_t GetDport() const;
   uint64_t GetTs() const;
   uint8_t GetCnp() const;
+  uint32_t GetRxTime() const;
 
   static TypeId GetTypeId (void);
   virtual TypeId GetInstanceTypeId (void) const;
@@ -68,6 +71,7 @@ private:
   uint16_t m_pg;
   uint64_t m_seq; // the qbb sequence number.
   IntHeader ih;
+  uint32_t m_rxTime; // when the data packet reached the receiver (low 32 bits of ns)
   
 };
 
