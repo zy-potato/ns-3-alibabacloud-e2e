@@ -539,7 +539,7 @@ int RdmaHw::ReceiveUdp(Ptr<Packet> p, CustomHeader &ch){
 		// send
 		uint32_t nic_idx = GetNicIdxOfRxQp(rxQp);
 		m_nic[nic_idx].dev->RdmaEnqueueHighPrioQ(newp);
-		if (s_pnAcks && x == 1){  // PRONOIA_TRACE 2: when this ACK left the receiver (reverse-path time at the sender)
+		if ((s_pnAcks || s_pnOwd) && x == 1){  // PRONOIA_TRACE 2 / PRONOIA_OWD: when this ACK left the receiver
 			std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 			s_pnAckGen[std::make_tuple(ch.sip, ch.dip, ch.udp.sport, (uint64_t)ch.udp.ih.ts)] = Simulator::Now().GetTimeStep();
 		}
@@ -845,6 +845,8 @@ FILE *RdmaHw::s_pnTrace = nullptr;
 FILE *RdmaHw::s_pnAcks = nullptr;
 std::map<std::tuple<uint32_t, uint32_t, uint16_t, uint64_t>, uint64_t> RdmaHw::s_pnAckGen;
 uint64_t RdmaHw::s_pnNetRtt = 0;
+uint32_t RdmaHw::s_pnOwd = 0;
+std::map<std::pair<uint32_t, uint32_t>, uint64_t> RdmaHw::s_pnFwdBase;
 
 void RdmaHw::PktSent(Ptr<RdmaQueuePair> qp, Ptr<Packet> pkt, Time interframeGap){
 	qp->lastPktSize = pkt->GetSize();
@@ -1455,6 +1457,20 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	uint64_t now = Simulator::Now().GetTimeStep();
 	uint64_t ts = ch.ack.ih.ts;                                  // send time of the acknowledged packet
 	double delay = std::max(0.0, (double)now - (double)ts - (double)qp->m_baseRtt);
+	int64_t t_rx = -1;                                           // when the receiver sent this ACK (TRACE 2 / OWD only)
+	if (s_pnAcks || s_pnOwd){
+		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
+		auto it = s_pnAckGen.find(std::make_tuple(qp->sip.Get(), qp->dip.Get(), qp->sport, ts));
+		if (it != s_pnAckGen.end()){
+			t_rx = (int64_t)it->second;
+			s_pnAckGen.erase(it);
+		}
+	}
+	if (s_pnOwd && t_rx >= 0){                                   // forward one-way queueing delay (no reverse path)
+		auto fb = s_pnFwdBase.find(std::make_pair(qp->m_src, qp->m_dest));  // read only after setup (MTP threads)
+		if (fb != s_pnFwdBase.end())
+			delay = std::max(0.0, (double)t_rx - (double)ts - (double)fb->second);
+	}
 	uint64_t acked = qp->snd_una > s.una ? qp->snd_una - s.una : 0;
 	s.una = qp->snd_una;
 	// header bytes of a data packet as GetNxtPacket builds it: PPP + IPv4 + UDP + SeqTs. PronoiaWire 1: PppHeader is
@@ -1462,12 +1478,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize() - (m_pn_wire ? 0 : 12);
 	if (s_pnAcks){  // PRONOIA_TRACE 2: every ACK as the control law receives it; rev: receiver's ACK -> now (-1: unknown)
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
-		auto it = s_pnAckGen.find(std::make_tuple(qp->sip.Get(), qp->dip.Get(), qp->sport, ts));
-		int64_t rev = -1;
-		if (it != s_pnAckGen.end()){
-			rev = (int64_t)now - (int64_t)it->second;
-			s_pnAckGen.erase(it);
-		}
+		int64_t rev = t_rx >= 0 ? (int64_t)now - t_rx : -1;
 		fprintf(s_pnAcks, "A %lu %u %u %u %lu %u %lu %ld\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, ts,
 			(ch.ack.flags >> qbbHeader::FLAG_CNP) & 1, acked, rev);
 	}

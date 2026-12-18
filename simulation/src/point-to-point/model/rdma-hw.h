@@ -204,6 +204,11 @@ public:
 	static FILE *s_pnAcks;
 	static std::map<std::tuple<uint32_t, uint32_t, uint16_t, uint64_t>, uint64_t> s_pnAckGen;  // (sip, dip, sport, ts) -> ACK sent
 	static uint64_t s_pnNetRtt;  // the network's largest base RTT (ns; SimAI maxRtt), for PRONOIA_FAIR 25
+	// PRONOIA_OWD 1 (diagnosis): forward one-way queueing delay = receiver time - send time - forward base delay of the
+	// host pair (s_pnFwdBase, from the topology like the base RTT); the receiver time is the one s_pnAckGen keeps
+	// (a timestamp the ACK would carry; clocks synchronized)
+	static uint32_t s_pnOwd;
+	static std::map<std::pair<uint32_t, uint32_t>, uint64_t> s_pnFwdBase;  // (src node, dst node) -> ns
 	uint32_t m_pn_wire;  // 1 (default): whole data-packet header in the measured rate; 0: the first patch's 48 B (12 B less)
 	uint32_t m_pn_fair;  // fair-convergence candidates (Pronoia stage 3): 0 the law as designed, 1 (b), 2 (c)
 	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
