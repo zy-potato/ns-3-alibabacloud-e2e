@@ -85,11 +85,12 @@ public:
 	Ptr<RdmaQueuePair> GetQp(uint32_t dip, uint16_t sport, uint16_t pg); // get the qp
 	uint32_t GetNicIdxOfQp(Ptr<RdmaQueuePair> qp); // get the NIC index of the qp
 	uint32_t NicIdxFor(uint32_t src, uint32_t dest, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport); // FIX-028: as GetNicIdxOfQp for a qp with these fields
-	void AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t size, uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, uint16_t _sport, uint16_t _dport, uint32_t win, uint64_t baseRtt, Callback<void> notifyAppFinish, Callback<void> notifyAppSent); // add a new qp (new send)
+	void AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t size, uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, uint16_t _sport, uint16_t _dport, uint32_t win, uint64_t baseRtt, Callback<void> notifyAppFinish, Callback<void> notifyAppSent, uint64_t prior = 0); // add a new qp (new send); prior: Pronoia's B (T5)
 	void DeleteQueuePair(Ptr<RdmaQueuePair> qp);
 	// FIX-025: post a message on the qp (dip, sport, pg): appended to it when it still has unacknowledged data
 	// (a persistent connection keeps its sport, CC state and sequence numbers), otherwise a new qp as AddQueuePair
-	void PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport, uint32_t win, uint64_t baseRtt, Callback<void> notifyFinish);
+	// Pronoia (T5): prior = B of a collective message (0: none), from the frontend with PRONOIA_COLL_PRIOR 1, 2
+	void PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport, uint32_t win, uint64_t baseRtt, Callback<void> notifyFinish, uint64_t prior = 0);
 
 	Ptr<RdmaRxQueuePair> GetRxQp(uint32_t sip, uint32_t dip, uint16_t sport, uint16_t dport, uint16_t pg, bool create); // get a rxQp
 	uint32_t GetNicIdxOfRxQp(Ptr<RdmaRxQueuePair> q); // get the NIC index of the rxQp
@@ -212,6 +213,10 @@ public:
 	// e.g. PTP); queueing on the ACK's way back no longer counts. 0: RTT - base RTT (as first designed)
 	static uint32_t s_pnOwd;
 	static std::map<std::pair<uint32_t, uint32_t>, uint64_t> s_pnFwdBase;  // (src node, dst node) -> ns
+	// PRONOIA_COLL_PRIOR (T5): what a collective message's prior B does. 1: a message posted to an idle QP (one that had
+	// sent everything) restarts it as a new flow at C S / B; 2: also the pace cap M per message (the wave's ideal end
+	// t_dl, moved on by B / C for a message posted to a busy QP). 0: collective messages carry no prior
+	static uint32_t s_pnColl;
 	uint32_t m_pn_wire;  // 1 (default): whole data-packet header in the measured rate; 0: the first patch's 48 B (12 B less)
 	uint32_t m_pn_fair;  // fair-convergence candidates (Pronoia stage 3): 0 the law as designed, 1 (b), 2 (c)
 	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
