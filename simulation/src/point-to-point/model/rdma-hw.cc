@@ -42,7 +42,7 @@ TypeId RdmaHw::GetTypeId (void)
 		.AddAttribute("PronoiaWire", "Pronoia: 1 counts the whole header of a data packet (60 B: PPP 14, IPv4 20, UDP 8, SeqTs with INT ts 18) in the measured rate (default), 0 the first patch's count, 12 B less (48 B)",
 				UintegerValue(1), MakeUintegerAccessor(&RdmaHw::m_pn_wire), MakeUintegerChecker<uint32_t>(0, 1))
 		.AddAttribute("PronoiaFair", "Pronoia fair-convergence candidate: 0 the law as designed, 1 smoothed r and rho outside increase steps, 2 a C on every update",
-				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_fair), MakeUintegerChecker<uint32_t>(0, 28))
+				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_fair), MakeUintegerChecker<uint32_t>(0, 29))
 		.AddAttribute("Mtu",
 				"Mtu.",
 				UintegerValue(1000),
@@ -350,10 +350,13 @@ void RdmaHw::AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t si
 		qp->pn.n = qp->pn.n_ecn = 0;
 		qp->pn.wire = 0;
 		qp->pn.r_bar = qp->pn.rho_bar = 0;
+		// the wave's ideal end (Varys MADD: every flow of the wave ends at B / C), on the wire: B + its packets' headers
+		uint32_t hdr0 = CustomHeader::GetStaticWholeHeaderSize() - (m_pn_wire ? 0 : 12);
+		qp->pn.t_dl = now + (uint64_t)((B + std::ceil(B / m_mtu) * hdr0) * 8e9 / m_bps.GetBitRate());
 		if (s_pnAcks){  // PRONOIA_TRACE 2: flow start (rate, batch reference, C, base RTT)
 			std::lock_guard<std::mutex> lk(s_pnTraceMutex);
-			fprintf(s_pnAcks, "S %lu %u %u %u %.17g %ld %lu %lu\n", now, m_node->GetId(), dip.Get(), sport, (double)qp->m_rate.GetBitRate(),
-				qp->pn.b0, m_bps.GetBitRate(), baseRtt);
+			fprintf(s_pnAcks, "S %lu %u %u %u %.17g %ld %lu %lu %lu\n", now, m_node->GetId(), dip.Get(), sport, (double)qp->m_rate.GetBitRate(),
+				qp->pn.b0, m_bps.GetBitRate(), baseRtt, qp->pn.t_dl);
 		}
 	}
 	// NVLS settings
@@ -378,6 +381,8 @@ void RdmaHw::PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg
 	}
 	// a qp in m_qpMap has unacknowledged data, so it is still in its NIC's qp group
 	NS_ASSERT(!qp->IsFinished() && qp->m_src == src && qp->m_dest == dest);
+	if (m_cc_mode == 12)
+		qp->pn.t_dl = 0;                                  // Pronoia 29: the wave deadline belongs to the first message only
 	if (m_cc_mode == 12 && qp->snd_nxt >= qp->m_size){  // Pronoia: the QP had nothing left to send
 		qp->pn.t_post = Simulator::Now().GetTimeStep();
 		if (s_pnAcks){
@@ -1479,8 +1484,9 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	if (s_pnAcks){  // PRONOIA_TRACE 2: every ACK as the control law receives it; rev: receiver's ACK -> now (-1: unknown)
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 		int64_t rev = t_rx >= 0 ? (int64_t)now - t_rx : -1;
-		fprintf(s_pnAcks, "A %lu %u %u %u %lu %u %lu %ld\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, ts,
-			(ch.ack.flags >> qbbHeader::FLAG_CNP) & 1, acked, rev);
+		uint64_t unsent = qp->m_size > qp->snd_nxt ? qp->m_size - qp->snd_nxt : 0;
+		fprintf(s_pnAcks, "A %lu %u %u %u %lu %u %lu %ld %lu\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, ts,
+			(ch.ack.flags >> qbbHeader::FLAG_CNP) & 1, acked, rev, unsent + (unsent + m_mtu - 1) / m_mtu * hdr);
 	}
 	if (m_pn_fair >= 4 && m_pn_fair != 8 && m_pn_fair != 10 && s.n == 0 && ts < s.t_upd){  // candidates 4-7, 9, 11, 12: a batch holds only packets sent
 		s.b0 = std::max(s.b0, (int64_t)ts);                              // after the last rate update (one update per loop)
@@ -1585,6 +1591,11 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	else if (m_pn_fair == 2 || m_pn_fair == 5 || pnA)            // candidate (c), 27, 28: a C on every update (OSCAR Alg. 2 line 11)
 		R += ai;
 	R = std::min(C, std::max((double)m_minRate.GetBitRate(), R));
+	if (m_pn_fair == 29 && s.t_dl > now){                        // 29: never faster than the pace that ends the flow at the wave's
+		uint64_t unsent = qp->m_size > qp->snd_nxt ? qp->m_size - qp->snd_nxt : 0;  // ideal end (Varys MADD through the
+		double wire_left = (double)(unsent + (unsent + m_mtu - 1) / m_mtu * hdr);    // whole flow, not only the start)
+		R = std::min(R, std::max((double)m_minRate.GetBitRate(), wire_left * 8e9 / (double)(s.t_dl - now)));
+	}
 	if (s_pnTrace){  // PRONOIA_TRACE 1: one line per batch (diagnosis only; writes nothing back into the simulation)
 		double rho_raw = s.x2 > s.x1 ? 1.0 + (s.y2 - s.y1) / (double)(s.x2 - s.x1) : 1.0;
 		int br = u >= std::max(1.0, rho) ? 1 : 0;

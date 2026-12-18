@@ -101,6 +101,7 @@ public:
 		uint64_t x1, x2, a1;   // send time of the first and last packet, arrival of the first ACK (ns)
 		double y1, y2;         // queueing delay of the first and last packet (ns)
 		double r_bar, rho_bar; // PronoiaFair 1: EWMA of r and rho (0 until the first batch)
+		uint64_t t_dl;         // PronoiaFair 29: the wave's ideal end, start + B (wire) / C; 0: none (no prior, or a later message)
 	} pn;
 	struct{
 		uint64_t m_lastUpdateSeq;
