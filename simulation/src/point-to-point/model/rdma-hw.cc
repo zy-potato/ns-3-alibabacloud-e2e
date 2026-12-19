@@ -1579,9 +1579,10 @@ void RdmaHw::PronoiaFastDecrease(Ptr<RdmaQueuePair> qp, uint64_t now, uint64_t t
 }
 
 // PRONOIA_ABL bits (M1 only; reports/2026-12-19-t5-prune-plan.md 3.2): A2 no share point (Dt = D), A3 a C only when
-// u >= 1 / never, A4 dq = d, A5 no lag in the gain's horizon, A6 the raw delay slope, A8 no pace cap, A10 no fresh batch
+// u >= 1 / never, A4 dq = d, A5 no lag in the gain's horizon, A6 the raw delay slope, A8 no pace cap, A10 no fresh batch;
+// the two merges of M1 undone (M1 + 768 = 30): A7 the empty-queue probe as its own branch, A9 the increase step's max
 enum { PN_ABL_SHARE = 1, PN_ABL_AI_UP = 2, PN_ABL_AI = 4, PN_ABL_DQ = 8, PN_ABL_LAG = 16, PN_ABL_SLOPE = 32,
-       PN_ABL_PACE = 64, PN_ABL_FRESH = 128 };
+       PN_ABL_PACE = 64, PN_ABL_FRESH = 128, PN_ABL_PROBE = 256, PN_ABL_KEEP = 512 };
 
 // M1 (PRONOIA_FAIR 34): 30 (m29 + C3-b) written as one expression per step (prune plan 3.3); the empty-queue probe
 // and the increase step's max(R, .) are not separate branches:
@@ -1603,9 +1604,14 @@ void RdmaHw::PronoiaM1(Ptr<RdmaQueuePair> qp, uint64_t now, uint32_t hdr){
 	double dq = (s_pnAbl & PN_ABL_DQ) ? d : std::max(0.0, d + (rho_m - 1) * lag);
 	double Dt = (!(s_pnAbl & PN_ABL_SHARE) && d > pkt && dq <= D) ? pkt + (D - pkt) * (1 - r / (rho * C)) : D;
 	double u = 1.0 + (Dt - dq) / (T - d + std::max(Dt, dq) + ((s_pnAbl & PN_ABL_LAG) ? 0.0 : lag));
+	if ((s_pnAbl & PN_ABL_PROBE) && d <= pkt)
+		u = 1.0 + (D - d) / (T - d + D);
 	double ai = ((s_pnAbl & PN_ABL_AI) || ((s_pnAbl & PN_ABL_AI_UP) && u < 1.0)) ? 0.0
 	          : PN_A * C * std::min((double)(now - s.t_upd), T) / ((1 + PN_W) * qp->m_baseRtt);
-	double R = std::min(C, std::max(Rmin, u * r / rho + ai));
+	double R = u * r / rho;
+	if ((s_pnAbl & PN_ABL_KEEP) && u >= std::max(1.0, rho))
+		R = std::max((double)qp->m_rate.GetBitRate(), R);
+	R = std::min(C, std::max(Rmin, R + ai));
 	if (!(s_pnAbl & PN_ABL_PACE) && s.t_dl > now){
 		uint64_t unsent = qp->m_size > qp->snd_nxt ? qp->m_size - qp->snd_nxt : 0;
 		R = std::min(R, std::max(Rmin, (double)(unsent + (unsent + m_mtu - 1) / m_mtu * hdr) * 8e9 / (double)(s.t_dl - now)));
