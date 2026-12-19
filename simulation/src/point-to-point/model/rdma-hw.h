@@ -196,44 +196,21 @@ public:
 	// prior: (sip, dip, sport) -> B, the bytes of the flow's wave into its receiver (this flow included; N S when the
 	// wave is N flows of S bytes); filled by the frontend before flows start
 	static std::map<std::tuple<uint32_t, uint32_t, uint16_t>, uint64_t> s_pnPrior;
-	uint32_t m_pn_kmin, m_pn_kmax;  // ECN thresholds of the receiver's switch port (bytes)
-	double m_pn_pmax;
+	uint32_t m_pn_kmin;      // ECN K_min of the receiver's switch port (bytes): the target D = K_min / C
 	static FILE *s_pnTrace;  // PRONOIA_TRACE 1: per-batch trace of the control law (pronoia_trace.txt), else null
-	// PRONOIA_TRACE 2 also writes every ACK, flow start and post to pronoia_acks.txt with the ACK's reverse-path time
-	// (receiver's ACK generation -> sender), for the batch-by-batch comparison with the reference implementation and
-	// for the reverse delay; read only, nothing is written back into the simulation
+	// PRONOIA_TRACE 2 also writes every ACK, flow start and post to pronoia_acks.txt (simai/tests/ref_vs_trace.py);
+	// read only, nothing is written back into the simulation
 	static FILE *s_pnAcks;
-	// receiver time of each ACK for the trace when ACKs do not carry it (PRONOIA_TRACE 2 with PRONOIA_OWD 0); never
-	// read by the control law
-	static std::map<std::tuple<uint32_t, uint32_t, uint16_t, uint64_t>, uint64_t> s_pnAckGen;  // (sip, dip, sport, ACK seq) -> ACK sent
-	static uint64_t s_pnNetRtt;  // the network's largest base RTT (ns; SimAI maxRtt), for PRONOIA_FAIR 25
-	// PRONOIA_OWD 1 (default since T4): Pronoia measures the forward one-way queueing delay = receiver time - send time
-	// - forward base delay of the host pair (s_pnFwdBase, from the topology like the base RTT). The receiver writes
-	// the time each data packet reached it into the ACK (CustomHeader::ackCarriesRxTime, 4 B; clocks synchronized,
-	// e.g. PTP); queueing on the ACK's way back no longer counts. 0: RTT - base RTT (as first designed)
-	static uint32_t s_pnOwd;
-	static std::map<std::pair<uint32_t, uint32_t>, uint64_t> s_pnFwdBase;  // (src node, dst node) -> ns
-	// PRONOIA_COLL_PRIOR (T5): what a collective message's prior B does. 1: a message posted to an idle QP (one that had
-	// sent everything) restarts it as a new flow at C S / B; 2: also the pace cap M per message (the wave's ideal end
-	// t_dl, moved on by B / C for a message posted to a busy QP). 0: collective messages carry no prior
+	static uint64_t s_pnNetRtt;  // the network's largest base RTT (ns; SimAI maxRtt): D <= RTT_max / 2
+	// forward base one-way delay of a host pair, (src node, dst node) -> ns, from the topology like the base RTT: the
+	// queueing delay is the receiver time carried by the ACK (CustomHeader::ackCarriesRxTime) - send time - this
+	static std::map<std::pair<uint32_t, uint32_t>, uint64_t> s_pnFwdBase;
+	// PRONOIA_COLL_PRIOR: what a collective message's prior B does. 1: a message posted to an idle QP restarts it at
+	// C S / B; 2: also the pace cap M per message (the wave's ideal end t_dl, moved on by B / C on a busy QP); 0: none
 	static uint32_t s_pnColl;
-	// PRONOIA_TX_TS (T5 A): 1 (default) the send time of an acknowledged packet comes from the sender's own record
-	// (RdmaQueuePair::pn.tx; data packets carry no timestamp, 52 B of headers); 0 data packets also carry it (INT TS mode,
-	// 60 B, ACK echoes it) and every ACK checks that the two are equal
-	static uint32_t s_pnTxTs;
-	// PRONOIA_WIN (T5 C1): 0 no window (default); 1 max(R (T0 + D), C T0) + R y_rev (OSCAR NSDI'26 Alg. 2 line 12, plus
-	// the ACK's reverse queueing); 2 R (T0 + D) + R y_rev; 3 R T0 + R y_rev (HPCC's W = B T scaled by R / C)
-	static uint32_t s_pnWin;
-	// PRONOIA_ABL (T5 P1, PRONOIA_FAIR 34 only): ablation bits, each replaces one expression of M1 (PN_ABL_* in rdma-hw.cc)
-	static uint32_t s_pnAbl;
-	void PronoiaM1(Ptr<RdmaQueuePair> qp, uint64_t now, uint32_t hdr);   // M1's update of a closed batch
 	double PronoiaTarget(double C);                       // D, the target queueing delay (ns)
-	uint32_t PronoiaWin(Ptr<RdmaQueuePair> qp, double R); // the window at rate R (bytes; 0: none)
-	void PronoiaFastDecrease(Ptr<RdmaQueuePair> qp, uint64_t now, uint64_t ts, double y, uint64_t wire, uint32_t hdr);
-	uint32_t m_pn_wire;  // 1 (default): whole data-packet header in the measured rate; 0: the first patch's 48 B (12 B less)
-	uint32_t m_pn_fair;  // fair-convergence candidates (Pronoia stage 3): 0 the law as designed, 1 (b), 2 (c)
+	uint32_t PronoiaWin(Ptr<RdmaQueuePair> qp, double R); // the window at rate R (bytes)
 	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
-	double PronoiaEcnCap(Ptr<RdmaQueuePair> qp, double f, double C);
 
 	/*********************
 	 * HPCC-PINT

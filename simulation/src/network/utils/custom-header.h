@@ -133,8 +133,8 @@ public:
 	  } pfc;
   };
   // Pronoia (CC_MODE 12, one-way delay): an ACK/NACK also carries the time its data packet reached the receiver, the
-  // low 32 bits of the receiver's clock in ns (4 B after the INT header; the sender unwraps it against the echoed
-  // 64-bit send time). Only when ackCarriesRxTime is set (Pronoia with PRONOIA_OWD 1); otherwise ACKs are unchanged
+  // low 32 bits of the receiver's clock in ns (4 B after the INT header; the sender unwraps it against its own 64-bit
+  // record of the send time). Only when ackCarriesRxTime is set (Pronoia); otherwise ACKs are unchanged
   uint32_t ackRxTime;
   static bool ackCarriesRxTime;
 

@@ -95,20 +95,14 @@ public:
 		uint64_t t_upd;        // time of the last rate update (ns)
 		uint64_t una;          // snd_una when the previous ACK was handled
 		uint64_t t_post;       // when a message was last posted to this QP while it had nothing left to send (ns)
-		double p;              // EWMA of the ECN mark fraction
-		uint32_t n, n_ecn;     // ACKs and ECN-echoing ACKs in this batch
+		uint32_t n;            // ACKs in this batch
 		uint64_t wire;         // bytes acknowledged in this batch, as sent on the wire (payload + headers)
 		uint64_t x1, x2, a1;   // send time of the first and last packet, arrival of the first ACK (ns)
 		double y1, y2;         // queueing delay of the first and last packet (ns)
-		double r_bar, rho_bar; // PronoiaFair 1: EWMA of r and rho (0 until the first batch)
-		uint64_t t_dl;         // PronoiaFair 29: the wave's ideal end, start + B (wire) / C; 0: none (no prior, or a later message)
+		uint64_t t_dl;         // the wave's ideal end, start + B (wire) / C (pace cap M); 0: none (no prior, or a later message)
 		std::deque<std::pair<uint64_t, uint64_t>> tx;  // packets in flight, in send order: (sequence number after the packet,
 		                       // send time in ns); the sender keeps its send times (TIMELY 3.1, Swift 3.2), ACKs carry none
-		double y_rev;          // reverse-path queueing of the latest ACK (ns; PRONOIA_OWD 1), for the window (PRONOIA_WIN)
-		uint32_t c2n;          // PronoiaFair 31 (C2): ACKs in the batch of skipped ACKs (sent before the last update)
-		uint64_t c2x1, c2a1, c2wire;  // its first packet's send time, first ACK's arrival, bytes on the wire
-		double c2y1;           // its first packet's queueing delay
-		int64_t c2b0;          // send time of the packet before it
+		double y_rev;          // reverse-path queueing of the latest ACK (ns), for the window
 	} pn;
 	struct{
 		uint64_t m_lastUpdateSeq;
