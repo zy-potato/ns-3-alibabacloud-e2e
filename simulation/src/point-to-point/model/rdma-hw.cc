@@ -41,8 +41,8 @@ TypeId RdmaHw::GetTypeId (void)
 				DoubleValue(0.2), MakeDoubleAccessor(&RdmaHw::m_pn_pmax), MakeDoubleChecker<double>())
 		.AddAttribute("PronoiaWire", "Pronoia: 1 counts the whole header of a data packet (52 B: PPP 14, IPv4 20, UDP 8, SeqTs 10; 60 B with the INT ts 8 of PRONOIA_TX_TS 0) in the measured rate (default), 0 the first patch's count, 12 B less (48 B)",
 				UintegerValue(1), MakeUintegerAccessor(&RdmaHw::m_pn_wire), MakeUintegerChecker<uint32_t>(0, 1))
-		.AddAttribute("PronoiaFair", "Pronoia fair-convergence candidate: 0 the law as designed, 1 smoothed r and rho outside increase steps, 2 a C on every update; 3-29 later candidates (29 = m29), 30-32 the T5 candidates (fix plan C3-b, C2, C3-a), 33 K3-b",
-				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_fair), MakeUintegerChecker<uint32_t>(0, 33))
+		.AddAttribute("PronoiaFair", "Pronoia fair-convergence candidate: 0 the law as designed, 1 smoothed r and rho outside increase steps, 2 a C on every update; 3-29 later candidates (29 = m29), 30-32 the T5 candidates (fix plan C3-b, C2, C3-a), 33 K3-b, 34 M1",
+				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_fair), MakeUintegerChecker<uint32_t>(0, 34))
 		.AddAttribute("Mtu",
 				"Mtu.",
 				UintegerValue(1000),
@@ -897,6 +897,7 @@ uint32_t RdmaHw::s_pnOwd = 0;
 uint32_t RdmaHw::s_pnColl = 0;
 uint32_t RdmaHw::s_pnTxTs = 1;
 uint32_t RdmaHw::s_pnWin = 0;
+uint32_t RdmaHw::s_pnAbl = 0;
 std::map<std::pair<uint32_t, uint32_t>, uint64_t> RdmaHw::s_pnFwdBase;
 
 void RdmaHw::PktSent(Ptr<RdmaQueuePair> qp, Ptr<Packet> pkt, Time interframeGap){
@@ -1577,6 +1578,55 @@ void RdmaHw::PronoiaFastDecrease(Ptr<RdmaQueuePair> qp, uint64_t now, uint64_t t
 	s.c2n = 0;                                                   // the next one starts after ts (b0 becomes ts)
 }
 
+// PRONOIA_ABL bits (M1 only; reports/2026-12-19-t5-prune-plan.md 3.2): A2 no share point (Dt = D), A3 a C only when
+// u >= 1 / never, A4 dq = d, A5 no lag in the gain's horizon, A6 the raw delay slope, A8 no pace cap, A10 no fresh batch
+enum { PN_ABL_SHARE = 1, PN_ABL_AI_UP = 2, PN_ABL_AI = 4, PN_ABL_DQ = 8, PN_ABL_LAG = 16, PN_ABL_SLOPE = 32,
+       PN_ABL_PACE = 64, PN_ABL_FRESH = 128 };
+
+// M1 (PRONOIA_FAIR 34): 30 (m29 + C3-b) written as one expression per step (prune plan 3.3); the empty-queue probe
+// and the increase step's max(R, .) are not separate branches:
+//   rho = 1 + (d - y1) / (x2 - x1), at least r / C;  rho_m the same from the delay change beyond one packet
+//   dq  = d + (rho_m - 1)(now - x2)                      the queue the new rate meets
+//   Dt  = pkt + (D - pkt)(1 - r / (rho C)) while d > pkt and dq <= D (the share point), else D
+//   u   = 1 + (Dt - dq) / (T - d + max(Dt, dq) + now - x2)
+//   R   = u r / rho + a C per loop, within [R_min, C] and no faster than the wave's pace (M)
+void RdmaHw::PronoiaM1(Ptr<RdmaQueuePair> qp, uint64_t now, uint32_t hdr){
+	auto &s = qp->pn;
+	double C = qp->m_max_rate.GetBitRate(), D = PronoiaTarget(C), pkt = (m_mtu + hdr) * 8e9 / C, Rmin = m_minRate.GetBitRate();
+	double d = s.y2, lag = (double)(now - s.x2), T = (double)((int64_t)now - s.b0);
+	double r = s.wire * 8e9 / (double)((int64_t)s.x2 - s.b0);
+	double dy = d - s.y1, span = (double)(s.x2 - s.x1);
+	double rho = std::max(span > 0 ? 1.0 + dy / span : 1.0, r / C);
+	if (!(s_pnAbl & PN_ABL_SLOPE))
+		dy = dy > 0 ? std::max(0.0, dy - pkt) : std::min(0.0, dy + pkt);
+	double rho_m = std::max(span > 0 ? 1.0 + dy / span : 1.0, r / C);
+	double dq = (s_pnAbl & PN_ABL_DQ) ? d : std::max(0.0, d + (rho_m - 1) * lag);
+	double Dt = (!(s_pnAbl & PN_ABL_SHARE) && d > pkt && dq <= D) ? pkt + (D - pkt) * (1 - r / (rho * C)) : D;
+	double u = 1.0 + (Dt - dq) / (T - d + std::max(Dt, dq) + ((s_pnAbl & PN_ABL_LAG) ? 0.0 : lag));
+	double ai = ((s_pnAbl & PN_ABL_AI) || ((s_pnAbl & PN_ABL_AI_UP) && u < 1.0)) ? 0.0
+	          : PN_A * C * std::min((double)(now - s.t_upd), T) / ((1 + PN_W) * qp->m_baseRtt);
+	double R = std::min(C, std::max(Rmin, u * r / rho + ai));
+	if (!(s_pnAbl & PN_ABL_PACE) && s.t_dl > now){
+		uint64_t unsent = qp->m_size > qp->snd_nxt ? qp->m_size - qp->snd_nxt : 0;
+		R = std::min(R, std::max(Rmin, (double)(unsent + (unsent + m_mtu - 1) / m_mtu * hdr) * 8e9 / (double)(s.t_dl - now)));
+	}
+	uint32_t win = s_pnWin == 4 ? 0 : PronoiaWin(qp, R);
+	if (s_pnTrace){  // as HandleAckPronoia's line (cap -1, p unused)
+		double rho_raw = s.x2 > s.x1 ? 1.0 + (s.y2 - s.y1) / (double)(s.x2 - s.x1) : 1.0;
+		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
+		fprintf(s_pnTrace, "%lu %u %u %u %u %u %lu %.1f %lu %.1f %ld %.1f %.1f %.6g %.6f %.6f %.1f %.6f %d %.6g %.6g %.6f %.6g %u\n",
+			now, m_node->GetId(), qp->dip.Get(), qp->sport, s.n, s.n_ecn, s.x1, s.y1, s.x2, s.y2, s.b0, -1.0, d,
+			r, rho_raw, rho, T, u, u >= std::max(1.0, rho) ? 1 : 0, (double)qp->m_rate.GetBitRate(), R, s.p, ai, win);
+	}
+	ChangeRate(qp, DataRate((uint64_t)R));
+	if (s_pnWin)
+		qp->m_win = win;
+	s.t_upd = now;
+	s.b0 = (int64_t)s.x2;
+	s.n = s.n_ecn = 0;
+	s.wire = 0;
+}
+
 void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch){
 	auto &s = qp->pn;
 	uint64_t now = Simulator::Now().GetTimeStep();
@@ -1628,7 +1678,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 		fprintf(s_pnAcks, "A %lu %u %u %u %lu %u %lu %ld %lu\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, ts,
 			(ch.ack.flags >> qbbHeader::FLAG_CNP) & 1, acked, rev, unsent + (unsent + m_mtu - 1) / m_mtu * hdr);
 	}
-	if (m_pn_fair >= 4 && m_pn_fair != 8 && m_pn_fair != 10 && s.n == 0 && ts < s.t_upd){  // candidates 4-7, 9, 11, 12: a batch holds only packets sent
+	if (m_pn_fair >= 4 && m_pn_fair != 8 && m_pn_fair != 10 && s.n == 0 && ts < s.t_upd && !(m_pn_fair == 34 && (s_pnAbl & PN_ABL_FRESH))){  // candidates 4-7, 9, 11, 12: a batch holds only packets sent
 		if (m_pn_fair == 31)                                             // T5 C2: they form batches of their own
 			PronoiaFastDecrease(qp, now, ts, delay, acked + (acked + m_mtu - 1) / m_mtu * hdr, hdr);
 		s.b0 = std::max(s.b0, (int64_t)ts);                              // after the last rate update (one update per loop)
@@ -1649,6 +1699,10 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	// batch: the reference is then one mean sending interval of the batch before its first packet
 	if (s.t_post != 0 && (int64_t)s.t_post > s.b0 && s.x1 >= s.t_post && s.x2 > s.x1)  // t_post 0: never (b0 < 0 at start)
 		s.b0 = (int64_t)(s.x1 - (s.x2 - s.x1) / (s.n - 1));
+	if (m_pn_fair == 34){
+		PronoiaM1(qp, now, hdr);
+		return;
+	}
 	// 1. measure
 	// T5 C3-b (30, 31): no ECN cap on the one-way delay (the frontend requires PRONOIA_OWD 1); C3-a (32): the cap clips
 	// both ends and the slope is computed

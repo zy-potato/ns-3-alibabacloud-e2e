@@ -224,6 +224,9 @@ public:
 	// PRONOIA_WIN (T5 C1): 0 no window (default); 1 max(R (T0 + D), C T0) + R y_rev (OSCAR NSDI'26 Alg. 2 line 12, plus
 	// the ACK's reverse queueing); 2 R (T0 + D) + R y_rev; 3 R T0 + R y_rev (HPCC's W = B T scaled by R / C)
 	static uint32_t s_pnWin;
+	// PRONOIA_ABL (T5 P1, PRONOIA_FAIR 34 only): ablation bits, each replaces one expression of M1 (PN_ABL_* in rdma-hw.cc)
+	static uint32_t s_pnAbl;
+	void PronoiaM1(Ptr<RdmaQueuePair> qp, uint64_t now, uint32_t hdr);   // M1's update of a closed batch
 	double PronoiaTarget(double C);                       // D, the target queueing delay (ns)
 	uint32_t PronoiaWin(Ptr<RdmaQueuePair> qp, double R); // the window at rate R (bytes; 0: none)
 	void PronoiaFastDecrease(Ptr<RdmaQueuePair> qp, uint64_t now, uint64_t ts, double y, uint64_t wire, uint32_t hdr);
