@@ -41,8 +41,8 @@ TypeId RdmaHw::GetTypeId (void)
 				DoubleValue(0.2), MakeDoubleAccessor(&RdmaHw::m_pn_pmax), MakeDoubleChecker<double>())
 		.AddAttribute("PronoiaWire", "Pronoia: 1 counts the whole header of a data packet (52 B: PPP 14, IPv4 20, UDP 8, SeqTs 10; 60 B with the INT ts 8 of PRONOIA_TX_TS 0) in the measured rate (default), 0 the first patch's count, 12 B less (48 B)",
 				UintegerValue(1), MakeUintegerAccessor(&RdmaHw::m_pn_wire), MakeUintegerChecker<uint32_t>(0, 1))
-		.AddAttribute("PronoiaFair", "Pronoia fair-convergence candidate: 0 the law as designed, 1 smoothed r and rho outside increase steps, 2 a C on every update; 3-29 later candidates (29 = m29), 30-32 the T5 candidates (fix plan C3-b, C2, C3-a)",
-				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_fair), MakeUintegerChecker<uint32_t>(0, 32))
+		.AddAttribute("PronoiaFair", "Pronoia fair-convergence candidate: 0 the law as designed, 1 smoothed r and rho outside increase steps, 2 a C on every update; 3-29 later candidates (29 = m29), 30-32 the T5 candidates (fix plan C3-b, C2, C3-a), 33 K3-b",
+				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_fair), MakeUintegerChecker<uint32_t>(0, 33))
 		.AddAttribute("Mtu",
 				"Mtu.",
 				UintegerValue(1000),
@@ -1518,12 +1518,13 @@ double RdmaHw::PronoiaTarget(double C){
 // T5 C1 (PRONOIA_WIN): bytes in flight at rate R. R (T0 + D) is OSCAR (NSDI'26) Alg. 2 line 12, w = max(u D_target mu,
 // BDP_base) with r = u mu and D_target = T0 + D; R y_rev is added because the window spans a round trip while the law
 // sees only the forward queue (one-way delay): y_rev is the latest ACK's own wait on the way back. Compared with the
-// payload in flight (RdmaQueuePair::IsWinBound), at least one packet; 0 = no window
+// payload in flight (RdmaQueuePair::IsWinBound), at least one packet; 0 = no window. 4 (K3-a): as 1, set at a start or
+// restart only; the first rate update clears it (the window bounds the open loop of the prior, the law then has it)
 uint32_t RdmaHw::PronoiaWin(Ptr<RdmaQueuePair> qp, double R){
 	if (!s_pnWin)
 		return 0;
 	double C = qp->m_max_rate.GetBitRate(), T0 = (double)qp->m_baseRtt, D = PronoiaTarget(C);
-	double w = s_pnWin == 1 ? std::max(R * (T0 + D), C * T0) : s_pnWin == 2 ? R * (T0 + D) : R * T0;
+	double w = (s_pnWin == 1 || s_pnWin == 4) ? std::max(R * (T0 + D), C * T0) : s_pnWin == 2 ? R * (T0 + D) : R * T0;
 	return (uint32_t)std::max((uint64_t)m_mtu, (uint64_t)((w + R * qp->pn.y_rev) / 8e9));
 }
 
@@ -1651,7 +1652,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	// 1. measure
 	// T5 C3-b (30, 31): no ECN cap on the one-way delay (the frontend requires PRONOIA_OWD 1); C3-a (32): the cap clips
 	// both ends and the slope is computed
-	double cap = (m_pn_fair == 30 || m_pn_fair == 31) ? 1e18 : PronoiaEcnCap(qp, (double)s.n_ecn / s.n, C);
+	double cap = (m_pn_fair == 30 || m_pn_fair == 31 || m_pn_fair == 33) ? 1e18 : PronoiaEcnCap(qp, (double)s.n_ecn / s.n, C);
 	double d = std::min(s.y2, cap);
 	double y1 = m_pn_fair == 32 ? std::min(s.y1, cap) : s.y1;
 	double r = s.wire * 8e9 / (double)((int64_t)s.x2 - s.b0);
@@ -1671,7 +1672,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	if (m_pn_fair >= 19 && rho != 1.0 && s.x2 > s.x1){
 		double dy = d - y1;
 		rho_m = 1.0 + (dy > 0 ? std::max(0.0, dy - pkt) : std::min(0.0, dy + pkt)) / (double)(s.x2 - s.x1);
-		if (m_pn_fair == 20)
+		if (m_pn_fair == 20 || m_pn_fair == 33)               // 33 (K3-b): 30 with this rho in the rate as well
 			rho = rho_m;
 	}
 	rho = std::max(rho, r / C);
@@ -1740,7 +1741,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 		double wire_left = (double)(unsent + (unsent + m_mtu - 1) / m_mtu * hdr);    // whole flow, not only the start)
 		R = std::min(R, std::max((double)m_minRate.GetBitRate(), wire_left * 8e9 / (double)(s.t_dl - now)));
 	}
-	uint32_t win = PronoiaWin(qp, R);                            // T5 C1 (0: no window)
+	uint32_t win = s_pnWin == 4 ? 0 : PronoiaWin(qp, R);         // T5 C1 (0: no window); K3-a: cleared by the first update
 	if (s_pnTrace){  // PRONOIA_TRACE 1: one line per batch (diagnosis only; writes nothing back into the simulation)
 		double rho_raw = s.x2 > s.x1 ? 1.0 + (s.y2 - s.y1) / (double)(s.x2 - s.x1) : 1.0;
 		int br = u >= std::max(1.0, rho) ? 1 : 0;
