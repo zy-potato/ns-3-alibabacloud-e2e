@@ -208,6 +208,7 @@ public:
 	// PRONOIA_COLL_PRIOR: what a collective message's prior B does. 1: a message posted to an idle QP restarts it at
 	// C S / B; 2: also the pace cap M per message (the wave's ideal end t_dl, moved on by B / C on a busy QP); 0: none
 	static uint32_t s_pnColl;
+	static uint32_t s_initRateN;  // RC1 control: DCQCN / HPCC start at C / n (0 = line rate)
 	double PronoiaTarget(double C);                       // D, the target queueing delay (ns)
 	uint32_t PronoiaWin(Ptr<RdmaQueuePair> qp, double R); // the window at rate R (bytes)
 	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);

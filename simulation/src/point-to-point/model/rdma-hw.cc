@@ -312,6 +312,10 @@ void RdmaHw::AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t si
 	DataRate m_bps = m_nic[nic_idx].dev->GetDataRate();
 	qp->m_rate = m_bps;
 	qp->m_max_rate = m_bps;
+	if (s_initRateN && (m_cc_mode == 1 || m_cc_mode == 3)){  // RC1 control: a static start rate C / n set by hand
+		m_bps = DataRate(std::max(m_minRate.GetBitRate(), m_bps.GetBitRate() / s_initRateN));
+		qp->m_rate = m_bps;
+	}
 	if (m_cc_mode == 1){
 		qp->mlx.m_targetRate = m_bps;
 	}else if (m_cc_mode == 3){
@@ -873,6 +877,7 @@ FILE *RdmaHw::s_pnTrace = nullptr;
 FILE *RdmaHw::s_pnAcks = nullptr;
 uint64_t RdmaHw::s_pnNetRtt = 0;
 uint32_t RdmaHw::s_pnColl = 0;
+uint32_t RdmaHw::s_initRateN = 0;
 std::map<std::pair<uint32_t, uint32_t>, uint64_t> RdmaHw::s_pnFwdBase;
 
 void RdmaHw::PktSent(Ptr<RdmaQueuePair> qp, Ptr<Packet> pkt, Time interframeGap){
