@@ -10,6 +10,7 @@
 #include <ns3/int-header.h>
 #include <vector>
 #include <deque>
+#include <tuple>
 
 namespace ns3 {
 
@@ -104,6 +105,24 @@ public:
 		                       // send time in ns); the sender keeps its send times (TIMELY 3.1, Swift 3.2), ACKs carry none
 		double y_rev;          // reverse-path queueing of the latest ACK (ns), for the window
 	} pn;
+	// OSCAR (CC_MODE 13), ported from the authors' code (github.com/NASA-NJU/OSCAR, rocev2-oscar.cc/.h, GPL-2.0):
+	// the rate ratio and the batched least-squares estimator (OscarBatchedEstimator) of one QP
+	struct {
+		std::deque<std::tuple<uint64_t, uint64_t, double>> tx;  // packets in flight: (sequence number after the packet,
+		                       // send time ns, window ratio when sent); the sender keeps them (no header on the wire)
+		double ratio;          // rate ratio (rate / line rate), in [MIN_RATE / C, 1]
+		double sumX, sumY, sumXX, sumXY, sumR;  // the current window: send times, delays, window ratios
+		uint32_t n;
+		double tsUpdate, wndStart, wndEnd;      // window end time (0: no window open), first and last send time
+		double k, avgDelay, avgR, oracleR;      // the last closed window's results
+	} osc;
+	// Swift (CC_MODE 14), ported from the Swift implementation in the same repository (rocev2-swift.cc/.h, GPL-2.0;
+	// Google has published no code); cwnd on the wire in bytes, decreases at most once per RTT
+	struct {
+		std::deque<std::pair<uint64_t, uint64_t>> tx;  // packets in flight: (sequence number after the packet, send time ns)
+		uint64_t cwnd;         // bytes (packets with headers)
+		uint64_t canDecAt;     // ns: no decrease before this time
+	} swf;
 	struct{
 		uint64_t m_lastUpdateSeq;
 		uint32_t m_caState;

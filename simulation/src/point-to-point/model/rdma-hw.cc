@@ -324,6 +324,20 @@ void RdmaHw::AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t si
 		qp->tmly.m_curRate = m_bps;
 	}else if (m_cc_mode == 10){
 		qp->hpccPint.m_curRate = m_bps;
+	}else if (m_cc_mode == 13){
+		// OSCAR: StartRateRatio 1.0 (authors' configs), window = ratio x base BDP (RoCEv2CongestionOps::SetRateRatio)
+		qp->osc.tx.clear();
+		qp->osc.sumX = qp->osc.sumY = qp->osc.sumXX = qp->osc.sumXY = qp->osc.sumR = 0;
+		qp->osc.n = 0;
+		qp->osc.tsUpdate = qp->osc.wndStart = qp->osc.wndEnd = 0;
+		qp->osc.k = qp->osc.avgDelay = qp->osc.avgR = qp->osc.oracleR = 0;
+		OscarSetRatio(qp, 1.0, true);
+	}else if (m_cc_mode == 14){
+		// Swift: StartRateRatio 1.0, cwnd = base BDP (RoCEv2Swift::SetReady -> RoCEv2CongestionOps::SetRateRatio)
+		qp->swf.tx.clear();
+		qp->swf.canDecAt = 0;
+		qp->swf.cwnd = (uint64_t)(m_bps.GetBitRate() / 8 * (baseRtt * 1e-9));
+		SwiftSetCwnd(qp, qp->swf.cwnd);
 	}else if (m_cc_mode == 12){
 		// Pronoia: start at this flow's share of the wave's bytes into the receiver, C S / B (C / N for N equal flows),
 		// so that the whole wave ends together at B / C; B = S (line rate) when the frontend gave no prior. B of an
@@ -675,6 +689,10 @@ int RdmaHw::ReceiveAck(Ptr<Packet> p, CustomHeader &ch){
 		HandleAckHpPint(qp, p, ch);
 	}else if (m_cc_mode == 12){
 		HandleAckPronoia(qp, p, ch);
+	}else if (m_cc_mode == 13){
+		HandleAckOscar(qp, p, ch);
+	}else if (m_cc_mode == 14){
+		HandleAckSwift(qp, p, ch);
 	}
 	uint32_t sip = ch.sip;
 	uint32_t sid = (sip >> 8) & 0xffff;
@@ -746,6 +764,10 @@ void RdmaHw::RecoverQueue(Ptr<RdmaQueuePair> qp){
 	qp->snd_nxt = qp->snd_una;
 	if (m_cc_mode == 12)  // Pronoia: the packets go again and are recorded again when sent
 		qp->pn.tx.clear();
+	else if (m_cc_mode == 13)
+		qp->osc.tx.clear();
+	else if (m_cc_mode == 14)
+		qp->swf.tx.clear();
 }
 
 void RdmaHw::QpComplete(Ptr<RdmaQueuePair> qp){
@@ -859,6 +881,14 @@ Ptr<Packet> RdmaHw::GetNxtPacket(Ptr<RdmaQueuePair> qp){
 	// update state
 	if (m_cc_mode == 12)  // Pronoia: the sender records the send time (the moment SimpleSeqTsHeader stamps ih.ts)
 		qp->pn.tx.emplace_back(qp->snd_nxt + payload_size, Simulator::Now().GetTimeStep());
+	else if (m_cc_mode == 13){  // OSCAR UpdateStateSend: send time and WindowRatio() = packets in flight (this one included,
+		// DcbTxBuffer::InflightPkts) / target BDP in packets ((base RTT + target queue) x C / packet size)
+		double C = qp->m_max_rate.GetBitRate(), pkt = m_mtu + CustomHeader::GetStaticWholeHeaderSize();
+		double inflight = std::ceil((double)(qp->snd_nxt + payload_size - qp->snd_una) / m_mtu);
+		double wr = inflight / (1.5 * qp->m_baseRtt * 1e-9 * C / 8 / pkt);
+		qp->osc.tx.emplace_back(qp->snd_nxt + payload_size, Simulator::Now().GetTimeStep(), wr);
+	}else if (m_cc_mode == 14)  // Swift UpdateStateSend: send time per packet
+		qp->swf.tx.emplace_back(qp->snd_nxt + payload_size, Simulator::Now().GetTimeStep());
 	qp->snd_nxt += payload_size;
 	// std::cout << "current snd_nxt is: " << qp->snd_nxt << ", the window is: " << qp->m_win << std::endl;
 	qp->m_ipid++;
@@ -1564,6 +1594,164 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 	s.b0 = (int64_t)s.x2;
 	s.n = 0;
 	s.wire = 0;
+}
+
+/*********************
+ * OSCAR (CC_MODE 13), Zhang et al., NSDI'26. Ported line by line from the authors' code, github.com/NASA-NJU/OSCAR
+ * b26a1b7 (GPL-2.0), src/dcb/model/rocev2-oscar.cc/.h (RoCEv2Oscar, OscarBatchedEstimator). Parameters: the paper's
+ * Table 4 and the authors' simulation configs (config/oscar-nsdi26/experiments): signal RTT (SignalType "RTT" in every
+ * config), D_target = 1.5 x RTT_base (target queue 0.5 x base BDP; 75KB at their 100 Gb/s, 12 us), estimator period
+ * tau = 0.5 x RTT_base, U_AI 0.001 (RateAIRatio), U_HAI 0.01 (RateLinearStart), StartRateRatio 1.0, at least 3 ACKs
+ * per window (m_nMinWindowSize); the 1 us and 0.5 us margins and the -0.9 clamp are literals of their code.
+ * Differences, none in the control law: the send records stay at the sender, as Swift and Pronoia here (their
+ * 2-byte data header and the ACK header of the OWD signal are not on the wire); the estimator uses the NIC's line rate
+ * (their code has 100e9 fixed); the experimental three-point variant (ThreePointBls, off by default) is left out.
+ ********************/
+static const double OSC_HAI = 0.01, OSC_TAU = 0.5, OSC_Q = 0.5;
+double RdmaHw::s_oscAi = 0.001;   // U_AI (Table 4); OSCAR_AI sets another value (the Fig. 9 config has 0.0012)
+uint64_t RdmaHw::s_oscTau = 0;    // estimator period (ns); 0: tau = 0.5 x RTT_base (Table 4); OSCAR_TAU_NS sets a fixed one
+static const uint32_t OSC_N_MIN = 3;
+
+// RoCEv2Oscar::SetRateRatio (init: RoCEv2CongestionOps::SetRateRatio, cwnd = ratio x base BDP, used in SetReady)
+void RdmaHw::OscarSetRatio(Ptr<RdmaQueuePair> qp, double r, bool init){
+	double C = qp->m_max_rate.GetBitRate(), pkt = m_mtu + CustomHeader::GetStaticWholeHeaderSize();
+	r = std::min(1.0, std::max((double)m_minRate.GetBitRate() / C, r));  // RoCEv2SocketState::CheckRateRatio
+	qp->osc.ratio = r;
+	double bdp = (double)(uint64_t)(C / 8 * (qp->m_baseRtt * 1e-9));  // GetBaseBdp (bytes)
+	double cwnd = init ? (double)(uint64_t)(r * bdp) : std::min((double)(uint64_t)(r * (bdp + OSC_Q * bdp)), bdp);
+	// the socket sends while in-flight packets < ceil(cwnd / packet size) (RoCEv2Socket::SendPendingPacket)
+	qp->m_win = std::max(1.0, std::ceil(cwnd / pkt)) * m_mtu;
+	ChangeRate(qp, DataRate((uint64_t)(r * C)));
+}
+
+void RdmaHw::HandleAckOscar(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch){
+	auto &o = qp->osc;
+	if (ch.l3Prot == 0xFD)  // NACK: RecoverQueue cleared the records
+		return;
+	while (!o.tx.empty() && std::get<0>(o.tx.front()) < ch.ack.seq)
+		o.tx.pop_front();
+	if (o.tx.empty() || std::get<0>(o.tx.front()) != ch.ack.seq){
+		fprintf(stderr, "OSCAR: ACK %lu of node %u sport %u matches no packet in flight\n", ch.ack.seq, m_node->GetId(), qp->sport);
+		abort();
+	}
+	double sendTs = (double)std::get<1>(o.tx.front()), wr = std::get<2>(o.tx.front());
+	o.tx.pop_front();
+	double now = (double)Simulator::Now().GetTimeStep();
+	double delay = now - sendTs;                 // SignalType RTT
+	double C = qp->m_max_rate.GetBitRate(), pkt = m_mtu + CustomHeader::GetStaticWholeHeaderSize();
+	double base = (double)qp->m_baseRtt, target = (1 + OSC_Q) * base, tau = s_oscTau ? (double)s_oscTau : OSC_TAU * base;
+
+	// OscarBatchedEstimator::Update / Calculate
+	bool calc = false;
+	o.sumX += sendTs; o.sumY += delay; o.sumXX += sendTs * sendTs; o.sumXY += sendTs * delay; o.sumR += wr; o.n++;
+	if (o.tsUpdate == 0){
+		o.tsUpdate = sendTs + tau;
+		o.wndStart = sendTs;
+	}
+	if (sendTs > o.tsUpdate && o.n >= OSC_N_MIN){
+		o.wndEnd = sendTs;
+		double denom = o.n * o.sumXX - o.sumX * o.sumX;
+		o.k = denom != 0 ? (o.n * o.sumXY - o.sumX * o.sumY) / denom : 0;
+		o.avgDelay = o.sumY / o.n;
+		o.avgR = o.sumR / o.n;
+		o.oracleR = o.n * pkt * 8 / ((o.wndEnd - o.wndStart) / 1e9) / C;
+		if (o.wndEnd - o.wndStart > tau * 3){   // windows much wider than tau (idle gaps): noisy gradients
+			o.k = 0;
+			o.oracleR = 0;
+		}
+		calc = true;
+		// Reset
+		o.sumX = o.sumY = o.sumXX = o.sumXY = o.sumR = 0;
+		o.n = 0;
+		o.tsUpdate = 0;
+	}
+
+	double cur = o.ratio;
+	if (calc && o.avgDelay < base + 1000){
+		cur += OSC_HAI;
+		cur = std::min(1., cur);
+	}else if (calc){
+		// DoRateUpdate (window and rate coupled, WindowRateDecouple false; RTT signal: no RTT correction)
+		double k = std::max(o.k, -0.9);
+		double scale = target / o.avgDelay;
+		double byGrad = o.oracleR / (1. + k);
+		double byDelay = o.avgR * scale;
+		if (o.avgDelay < base + 1000){
+			byDelay = o.oracleR * scale;
+			byGrad = byDelay;
+		}
+		if (o.oracleR == 0 && k == 0)
+			byGrad = byDelay;
+		if (o.avgDelay < target - 500)
+			cur = std::max(byGrad, byDelay);
+		else
+			cur = std::min(byGrad, byDelay);
+		cur += s_oscAi;
+		cur = std::min(1., cur);
+		NS_ASSERT_MSG(cur > 0, "OSCAR: rate ratio <= 0");
+	}
+	if (cur != o.ratio)
+		OscarSetRatio(qp, cur, false);
+}
+
+/*********************
+ * Swift (CC_MODE 14), Kumar et al., SIGCOMM'20. Google has published no code; ported line by line from the
+ * implementation that the OSCAR authors evaluate (github.com/NASA-NJU/OSCAR b26a1b7, GPL-2.0, rocev2-swift.cc/.h,
+ * RoCEv2Swift with IsLimiting). Parameters: the OSCAR authors' Swift configs (config/oscar-nsdi26/experiments/
+ * fig10a, fig10b, fig10c swift-25.json): RateAIRatio 0.001 (ai, of the base BDP), Beta 0.8, MaxMdf 0.5, BaseTarget 25 us; the code's
+ * defaults for the rest: TargetScaling on, fs_range 4.0 (Swift Fig. 5), ScalingMin 0.1 (used as a ratio of the base
+ * BDP, as in their code), MinRateRatio 0.001 (MIN_RATE in the config), cwnd floor 1e-4 x base BDP (their literal).
+ * The send times stay at the sender (Swift 3.2); the RTT is the whole round trip (their code: no NIC/fabric split).
+ ********************/
+static const double SWF_AI = 0.001, SWF_BETA = 0.8, SWF_MAX_MDF = 0.5, SWF_RANGE = 4.0, SWF_FS_MIN = 0.1;
+static const double SWF_BASE_TARGET = 25000;  // ns
+
+// RoCEv2CongestionOps::SetCwnd (no pacing; below one packet the rate is cwnd / base BDP of the line rate)
+void RdmaHw::SwiftSetCwnd(Ptr<RdmaQueuePair> qp, uint64_t cwnd){
+	double C = qp->m_max_rate.GetBitRate(), minR = (double)m_minRate.GetBitRate() / C;
+	uint64_t pkt = m_mtu + CustomHeader::GetStaticWholeHeaderSize();
+	uint64_t bdp = (uint64_t)(C / 8 * (qp->m_baseRtt * 1e-9));
+	cwnd = std::max(cwnd, (uint64_t)(minR * bdp));
+	double r = cwnd / pkt < 1 ? (double)cwnd / bdp : 1.0;
+	r = std::min(1.0, std::max(minR, r));
+	qp->swf.cwnd = cwnd;
+	qp->m_win = (uint64_t)std::max<uint64_t>(1, (cwnd + pkt - 1) / pkt) * m_mtu;  // ceil(cwnd / packet size) packets
+	if (r * C != (double)qp->m_rate.GetBitRate())
+		ChangeRate(qp, DataRate((uint64_t)(r * C)));
+}
+
+void RdmaHw::HandleAckSwift(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch){
+	auto &w = qp->swf;
+	if (ch.l3Prot == 0xFD)
+		return;
+	while (!w.tx.empty() && w.tx.front().first < ch.ack.seq)
+		w.tx.pop_front();
+	if (w.tx.empty() || w.tx.front().first != ch.ack.seq){
+		fprintf(stderr, "Swift: ACK %lu of node %u sport %u matches no packet in flight\n", ch.ack.seq, m_node->GetId(), qp->sport);
+		abort();
+	}
+	uint64_t now = Simulator::Now().GetTimeStep();
+	double delay = (double)(now - w.tx.front().second);
+	w.tx.pop_front();
+	double C = qp->m_max_rate.GetBitRate(), pkt = m_mtu + CustomHeader::GetStaticWholeHeaderSize();
+	double bdp = (double)(uint64_t)(C / 8 * (qp->m_baseRtt * 1e-9));
+	// GetTargetDelay: base_target + base RTT + range x base_target, range = max(0, min(fs_range, fs_range g (1/sqrt(c) - 1)))
+	double gamma = 1. / (1. / std::sqrt(SWF_FS_MIN) - 1.);
+	double c = std::min(1.0, (double)w.cwnd / bdp);
+	double range = std::max(0.0, std::min(SWF_RANGE, SWF_RANGE * gamma * (1.0 / std::sqrt(c) - 1.0)));
+	double target = SWF_BASE_TARGET + (double)qp->m_baseRtt + range * SWF_BASE_TARGET;
+	if (delay < target){
+		double cwndPkts = ((double)w.cwnd + pkt - 1.0) / pkt;
+		if (cwndPkts < 1)
+			cwndPkts = 1.0;
+		SwiftSetCwnd(qp, (uint64_t)(w.cwnd + SWF_AI * bdp / cwndPkts));
+	}else if (now >= w.canDecAt){
+		double factor = std::min(SWF_BETA * (delay - target) / delay, SWF_MAX_MDF);
+		uint64_t cwnd = (uint64_t)(w.cwnd * (1.0 - factor));
+		cwnd = std::max(cwnd, (uint64_t)(1e-4 * bdp));
+		SwiftSetCwnd(qp, cwnd);
+		w.canDecAt = now + (uint64_t)delay;  // m_canDecreaseTimer: one decrease per RTT
+	}
 }
 
 }

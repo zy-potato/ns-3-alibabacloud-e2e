@@ -213,6 +213,17 @@ public:
 	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
 
 	/*********************
+	 * OSCAR (CC_MODE 13) and Swift (CC_MODE 14): baselines ported from github.com/NASA-NJU/OSCAR (GPL-2.0);
+	 * constants in rdma-hw.cc with their sources
+	 ********************/
+	static double s_oscAi;     // OSCAR U_AI (OSCAR_AI)
+	static uint64_t s_oscTau;  // OSCAR estimator period in ns, 0 = 0.5 x base RTT (OSCAR_TAU_NS)
+	void OscarSetRatio(Ptr<RdmaQueuePair> qp, double r, bool init);
+	void HandleAckOscar(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
+	void SwiftSetCwnd(Ptr<RdmaQueuePair> qp, uint64_t cwnd);
+	void HandleAckSwift(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
+
+	/*********************
 	 * HPCC-PINT
 	 ********************/
 	uint32_t pint_smpl_thresh;
