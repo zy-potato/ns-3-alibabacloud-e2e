@@ -1704,7 +1704,9 @@ void RdmaHw::HandleAckOscar(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &
  * The send times stay at the sender (Swift 3.2); the RTT is the whole round trip (their code: no NIC/fabric split).
  ********************/
 static const double SWF_AI = 0.001, SWF_BETA = 0.8, SWF_MAX_MDF = 0.5, SWF_RANGE = 4.0, SWF_FS_MIN = 0.1;
-static const double SWF_BASE_TARGET = 25000;  // ns
+// base target delay (ns): 25 us in the OSCAR authors' Swift config (100 Gb/s); SWIFT_BASE_TARGET_NS sets another one,
+// e.g. 6250 = the same bytes of queue at 400 Gb/s (independent review 2026-12-21: run both)
+double RdmaHw::s_swfBaseTarget = 25000;
 
 // RoCEv2CongestionOps::SetCwnd (no pacing; below one packet the rate is cwnd / base BDP of the line rate)
 void RdmaHw::SwiftSetCwnd(Ptr<RdmaQueuePair> qp, uint64_t cwnd){
@@ -1739,7 +1741,7 @@ void RdmaHw::HandleAckSwift(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &
 	double gamma = 1. / (1. / std::sqrt(SWF_FS_MIN) - 1.);
 	double c = std::min(1.0, (double)w.cwnd / bdp);
 	double range = std::max(0.0, std::min(SWF_RANGE, SWF_RANGE * gamma * (1.0 / std::sqrt(c) - 1.0)));
-	double target = SWF_BASE_TARGET + (double)qp->m_baseRtt + range * SWF_BASE_TARGET;
+	double target = s_swfBaseTarget + (double)qp->m_baseRtt + range * s_swfBaseTarget;
 	if (delay < target){
 		double cwndPkts = ((double)w.cwnd + pkt - 1.0) / pkt;
 		if (cwndPkts < 1)

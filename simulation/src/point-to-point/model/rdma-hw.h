@@ -220,6 +220,7 @@ public:
 	static uint64_t s_oscTau;  // OSCAR estimator period in ns, 0 = 0.5 x base RTT (OSCAR_TAU_NS)
 	void OscarSetRatio(Ptr<RdmaQueuePair> qp, double r, bool init);
 	void HandleAckOscar(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
+	static double s_swfBaseTarget;  // Swift base target delay in ns (SWIFT_BASE_TARGET_NS)
 	void SwiftSetCwnd(Ptr<RdmaQueuePair> qp, uint64_t cwnd);
 	void HandleAckSwift(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
 
