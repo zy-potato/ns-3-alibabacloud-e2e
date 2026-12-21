@@ -202,6 +202,8 @@ public:
 	// read only, nothing is written back into the simulation
 	static FILE *s_pnAcks;
 	static uint64_t s_pnNetRtt;  // the network's largest base RTT (ns; SimAI maxRtt): D <= RTT_max / 2
+	static double s_pnW, s_pnA, s_pnDFrac;  // Pronoia W / RTT0, a, D <= frac x RTT_max (PRONOIA_W, _A, _D_FRAC; sensitivity only)
+	static uint32_t s_pnNMin;                // Pronoia ACKs per batch (PRONOIA_N_MIN; sensitivity only)
 	// forward base one-way delay of a host pair, (src node, dst node) -> ns, from the topology like the base RTT: the
 	// queueing delay is the receiver time carried by the ACK (CustomHeader::ackCarriesRxTime) - send time - this
 	static std::map<std::pair<uint32_t, uint32_t>, uint64_t> s_pnFwdBase;

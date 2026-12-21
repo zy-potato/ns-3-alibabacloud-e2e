@@ -1475,12 +1475,17 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
  *           [R_min, C] and no faster than the wave's pace (the prior's M); in flight at most max(R (T0 + D), C T0) + R y_rev
  * Constants: W = RTT0 / 2, 3 ACKs, a = 0.001, D <= RTT_max / 2 (OSCAR NSDI'26)
  *****************************/
-static const double PN_W = 0.5, PN_A = 0.001;
-static const uint32_t PN_N_MIN = 3;
+// the four constants; PRONOIA_W, PRONOIA_A, PRONOIA_N_MIN, PRONOIA_D_FRAC set other values for the sensitivity study only
+// (user 2026-12-21, extra experiment 4); the defaults are the law's values and leave every result unchanged
+double RdmaHw::s_pnW = 0.5, RdmaHw::s_pnA = 0.001, RdmaHw::s_pnDFrac = 0.5;
+uint32_t RdmaHw::s_pnNMin = 3;
+#define PN_W (RdmaHw::s_pnW)
+#define PN_A (RdmaHw::s_pnA)
+#define PN_N_MIN (RdmaHw::s_pnNMin)
 
 // D, the target queueing delay (ns): K_min / C, at most half the network's base BDP (OSCAR D_target = 1.5 RTT_base)
 double RdmaHw::PronoiaTarget(double C){
-	return std::min(m_pn_kmin * 8e9 / C, 0.5 * (double)s_pnNetRtt);
+	return std::min(m_pn_kmin * 8e9 / C, s_pnDFrac * (double)s_pnNetRtt);
 }
 
 // bytes in flight at rate R: OSCAR (NSDI'26) Alg. 2 line 12, w = max(u D_target mu, BDP_base) with u mu = R and
