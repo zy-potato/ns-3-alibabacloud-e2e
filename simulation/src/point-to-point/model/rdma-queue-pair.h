@@ -94,9 +94,8 @@ public:
 		std::deque<std::pair<uint64_t, uint64_t>> tx;  // packets in flight: (sequence number after the packet, send time ns)
 		uint64_t t_upd;     // time of the last rate update (ns)
 		uint32_t n;         // ACKs in the batch
-		uint64_t x1, a1;    // first packet of the batch: send time, arrival of its ACK (ns)
-		uint64_t s1;        // its sequence number
-		double y1;          // its queueing delay (ns)
+		uint64_t x1, rx1;   // first packet of the batch: send time and time it reached the receiver (ns)
+		uint64_t s1;        // and its sequence number
 	} pn;
 	struct{
 		uint64_t m_lastUpdateSeq;

@@ -1397,8 +1397,11 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 }
 
 /******************************
- * Pronoia (CC_MODE 12): closed-loop rate control on the forward queueing delay
- * (Pronoia docs/design-overview.md; reference src/reference/pronoia.py; the symbols are the paper's)
+ * Pronoia (CC_MODE 12): closed-loop rate control on the forward queueing delay y. Once per loop, from one batch of ACKs:
+ *   mu = bytes / receiving time      the rate at which the bottleneck delivers this flow
+ *   q  = D (1 - mu / C)              its target queueing delay: a larger share aims lower, so shares become equal
+ *   R  = mu (1 + (q - y) / T) + a C  close the gap within one loop T
+ * Pronoia repository: docs/design-overview.md, reference src/reference/pronoia.py
  *****************************/
 RdmaHw::PronoiaConfig RdmaHw::s_pn;
 static std::mutex s_pnTraceMutex;  // the trace files are shared by the MTP threads
@@ -1449,30 +1452,25 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	if (x < s.t_upd)                                              // sent before the last update
 		return;
 	if (s.n++ == 0){
-		s.x1 = x; s.y1 = y; s.a1 = now; s.s1 = ch.ack.seq;
+		s.x1 = x; s.rx1 = rx; s.s1 = ch.ack.seq;
 	}
-	if (now - s.a1 < s_pn.W * T0 || s.n < s_pn.n_min)
+	if (x - s.x1 < s_pn.W * T0 || s.n < s_pn.n_min)
 		return;
 
 	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize();
-	double C = qp->m_max_rate.GetBitRate(), D = s_pn.d * s_pn.rtt_max, pkt = (m_mtu + hdr) * 8e9 / C, Rmin = m_minRate.GetBitRate();
-	double span = x - s.x1;
-	// 1. measure: my rate r and the total arrival rate rho (in C)
-	double r = (ch.ack.seq - s.s1 + (s.n - 1) * hdr) * 8e9 / span;
-	double rho = std::max(1.0 + (y - s.y1) / span, r / C);
-	// 2. target: the queue q the new rate meets against the share point q_t
-	bool empty = y <= pkt;
-	double L = empty ? 0 : now - x;                               // what the other flows did since x is unseen
-	double H = now - s.x1 - y + L;                                // the loop without its queue
-	double q = std::max(0.0, y + (rho - 1) * L);
-	double q_t = empty || q > D ? D : pkt + (D - pkt) * (1 - r / (rho * C));
-	double u = (H + q_t) / (H + q);
-	// 3. rate: my share r / rho of the arrivals, scaled to u C
-	double R = std::min(C, std::max(Rmin, u * r / rho + s_pn.a * C));
+	double C = qp->m_max_rate.GetBitRate(), Rmin = m_minRate.GetBitRate(), D = s_pn.d * s_pn.rtt_max;
+	// 1. measure: the rate at which the bottleneck delivers this flow
+	double mu = std::min(C, (ch.ack.seq - s.s1 + (s.n - 1) * hdr) * 8e9 / (rx - s.rx1));
+	// 2. target: the queueing delay this flow aims at, lower for a flow with a larger share
+	double q = D * (1 - mu / C);
+	// 3. rate: close the gap q - y within one loop T, from the first sample until a new rate shows
+	double T = (now - s.x1) + (now - x);
+	double u = 1 + (q - y) / T;
+	double R = std::min(C, std::max(Rmin, u * mu + s_pn.a * C));
 	if (s_pn.trace){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
-		fprintf(s_pn.trace, "%lu %u %u %u %u %lu %.1f %lu %.1f %.6g %.6f %.1f %.1f %.6f %.6g %.6g\n", now, m_node->GetId(), qp->dip.Get(),
-			qp->sport, s.n, s.x1, s.y1, x, y, r, rho, q, q_t, u, (double)qp->m_rate.GetBitRate(), R);
+		fprintf(s_pn.trace, "%lu %u %u %u %u %lu %.1f %.6g %.1f %.1f %.6f %.6g %.6g\n", now, m_node->GetId(), qp->dip.Get(), qp->sport,
+			s.n, x, y, mu, q, T, u, (double)qp->m_rate.GetBitRate(), R);
 	}
 	ChangeRate(qp, DataRate((uint64_t)R));
 	qp->m_win = PronoiaWindow(qp, R, y_rev);
