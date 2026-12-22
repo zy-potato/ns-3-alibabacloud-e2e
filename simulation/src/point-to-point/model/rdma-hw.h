@@ -196,6 +196,7 @@ public:
 		uint32_t n_min = 3;        // and holds at least this many ACKs (OSCAR, Alg. 1)
 		double d = 1.0 / 7;        // target queueing delay of a flow alone, D = d x RTT_max (DCTCP, SIGCOMM'10, eq. 13)
 		double loops = 2;          // the gap is closed within this many loops: > 1 is stable, 2 has a gain margin of 2
+		double win = 2;            // window after the start in BDP; 0: C (T0 + D), what a flow needs at its target
 		// ablation only (docs/local-experiments.md); the defaults are the algorithm
 		double start = 0;          // start window in BDP; 0: the first batch
 		double p = 0.5;            // exponent of the target q* = D (C / mu)^p; 0: the same target for every flow

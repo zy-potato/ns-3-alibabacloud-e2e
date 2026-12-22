@@ -1478,7 +1478,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 			s.n, x, y, mu, q, T, u, (double)qp->m_rate.GetBitRate(), R);
 	}
 	ChangeRate(qp, DataRate((uint64_t)R));
-	qp->m_win = 2 * C * T0 / 8e9;                                 // the rate is in control now; two BDP as in BBR, for late ACKs
+	qp->m_win = C * (s_pn.win ? s_pn.win * T0 : T0 + D) / 8e9;     // the rate is in control now
 	s.t_upd = now;
 	s.n = 0;
 }
