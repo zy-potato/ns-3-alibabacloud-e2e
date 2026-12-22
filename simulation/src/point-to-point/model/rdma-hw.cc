@@ -1393,7 +1393,7 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 }
 
 /******************************
- * Pronoia (CC_MODE 12): closed-loop rate control on the forward queueing delay y. Once per loop, from one batch of ACKs:
+ * Pronoia (CC_MODE 12): closed-loop rate control on the forward queueing delay y. From every batch of N ACKs:
  *   mu = bytes / receiving time      the rate at which the bottleneck delivers this flow
  *   q  = D sqrt(C / mu)              its target queueing delay: a larger share aims lower, so shares become equal
  *   R  = mu (1 + (q - y) / T)        close the gap within T, two loops
@@ -1403,13 +1403,11 @@ RdmaHw::PronoiaConfig RdmaHw::s_pn;
 static std::mutex s_pnTraceMutex;  // the trace files are shared by the MTP threads
 
 void RdmaHw::PronoiaStart(Ptr<RdmaQueuePair> qp){
-	auto &s = qp->pn;
-	uint64_t now = Simulator::Now().GetTimeStep();
 	double C = qp->m_max_rate.GetBitRate();
-	s.t_upd = now;
-	s.n = 0;
-	// the first batch at line rate and nothing more until it is measured (+ 1 packet: the batch must span W)
-	qp->m_win = s_pn.start ? s_pn.start * C * qp->m_baseRtt / 8e9 : s_pn.W ? s_pn.W * C * qp->m_baseRtt / 8e9 + m_mtu : s_pn.n_min * m_mtu;
+	uint64_t now = qp->pn.t_new = Simulator::Now().GetTimeStep();
+	qp->pn.n = 0;
+	// the first batch at line rate and nothing more until it is measured
+	qp->m_win = s_pn.start ? s_pn.start * C * qp->m_baseRtt / 8e9 : s_pn.N * m_mtu;
 	if (s_pn.acks){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 		fprintf(s_pn.acks, "S %lu %u %u %u %.0f %lu %lu %u\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, C, qp->m_baseRtt,
@@ -1419,11 +1417,11 @@ void RdmaHw::PronoiaStart(Ptr<RdmaQueuePair> qp){
 
 // a message is posted to a QP that had sent everything: start a new batch, so that none spans the pause
 void RdmaHw::PronoiaResume(Ptr<RdmaQueuePair> qp){
-	qp->pn.t_upd = Simulator::Now().GetTimeStep();
+	qp->pn.t_new = Simulator::Now().GetTimeStep();
 	qp->pn.n = 0;
 	if (s_pn.acks){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
-		fprintf(s_pn.acks, "P %lu %u %u %u\n", qp->pn.t_upd, m_node->GetId(), qp->dip.Get(), qp->sport);
+		fprintf(s_pn.acks, "P %lu %u %u %u\n", qp->pn.t_new, m_node->GetId(), qp->dip.Get(), qp->sport);
 	}
 }
 
@@ -1454,12 +1452,12 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	}
 	double F0 = s_pn.fwd_base.at({qp->m_src, qp->m_dest}), T0 = qp->m_baseRtt;
 	double y = std::max(0.0, (double)(rx - x) - F0);              // its queueing delay
-	if (x < s.t_upd)                                              // sent before the last update
+	if (x < s.t_new)                                              // sent before the pause
 		return;
 	if (s.n++ == 0){
-		s.x1 = x; s.rx1 = rx; s.s1 = seq;
+		s.rx1 = rx; s.s1 = seq;
 	}
-	if (x - s.x1 < s_pn.W * T0 || s.n < s_pn.n_min)
+	if (s.n < s_pn.N)
 		return;
 
 	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize();
@@ -1468,7 +1466,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	double mu = std::min(C, (seq - s.s1 + (s.n - 1) * hdr) * 8e9 / (rx - s.rx1));
 	// 2. target: the queueing delay this flow aims at, lower for a flow with a larger share
 	double q = D * (s_pn.p == 0.5 ? std::sqrt(C / mu) : std::pow(C / mu, s_pn.p));
-	// 3. rate: close the gap q - y within two loops, one to see a new rate and one to act on it
+	// 3. rate: close the gap q - y within two loops
 	double T = s_pn.loops * (now - x);
 	double u = 1 + (q - y) / T;
 	double R = std::min(C, std::max(Rmin, u * mu));
@@ -1478,9 +1476,9 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 			s.n, x, y, mu, q, T, u, (double)qp->m_rate.GetBitRate(), R);
 	}
 	ChangeRate(qp, DataRate((uint64_t)R));
-	qp->m_win = C * (s_pn.win ? s_pn.win * T0 : T0 + D) / 8e9;     // the rate is in control now
-	if (!s_pn.cont)
-		s.t_upd = now;
+	qp->m_win = C * (s_pn.win ? s_pn.win * T0 : T0 + D) / 8e9;     // what a flow has in flight at its target, at most
+	if (s_pn.once)
+		s.t_new = now;
 	s.n = 0;
 }
 
