@@ -350,12 +350,8 @@ void RdmaHw::PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg
 	}
 	// a qp in m_qpMap has unacknowledged data, so it is still in its NIC's qp group
 	NS_ASSERT(!qp->IsFinished() && qp->m_src == src && qp->m_dest == dest);
-	if (m_cc_mode == 12){
-		if (qp->snd_nxt >= qp->m_size){                 // a send pause ends here: no batch spans it
-			qp->pn.t_upd = Simulator::Now().GetTimeStep();
-			qp->pn.n = 0;
-		}
-	}
+	if (m_cc_mode == 12 && qp->snd_nxt >= qp->m_size)
+		PronoiaResume(qp);
 	qp->m_size += size;
 	qp->m_init_size += size;
 	qp->m_msgs.push_back({qp->m_size, size, Simulator::Now(), notifyFinish});
@@ -1417,6 +1413,16 @@ void RdmaHw::PronoiaStart(Ptr<RdmaQueuePair> qp){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 		fprintf(s_pn.acks, "S %lu %u %u %u %.0f %lu %lu %u\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, C, qp->m_baseRtt,
 			s_pn.fwd_base.at({qp->m_src, qp->m_dest}), qp->m_win);
+	}
+}
+
+// a message is posted to a QP that had sent everything: start a new batch, so that none spans the pause
+void RdmaHw::PronoiaResume(Ptr<RdmaQueuePair> qp){
+	qp->pn.t_upd = Simulator::Now().GetTimeStep();
+	qp->pn.n = 0;
+	if (s_pn.acks){
+		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
+		fprintf(s_pn.acks, "P %lu %u %u %u\n", qp->pn.t_upd, m_node->GetId(), qp->dip.Get(), qp->sport);
 	}
 }
 
