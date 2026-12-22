@@ -1396,7 +1396,7 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
  * Pronoia (CC_MODE 12): closed-loop rate control on the forward queueing delay y. From every batch of N ACKs:
  *   mu = bytes / receiving time      the rate at which the bottleneck delivers this flow
  *   q  = D sqrt(C / mu)              its target queueing delay: a larger share aims lower, so shares become equal
- *   R  = mu (1 + (q - y) / T)        close the gap within T, two loops
+ *   R  = mu (1 + (q - y) / T)        close the gap within T, the time since the batch began to be sent
  * Pronoia repository: docs/design-overview.md, reference src/reference/pronoia.py
  *****************************/
 RdmaHw::PronoiaConfig RdmaHw::s_pn;
@@ -1466,8 +1466,8 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	double mu = std::min(C, (seq - s.s1 + (s.n - 1) * hdr) * 8e9 / (rx - s.rx1));
 	// 2. target: the queueing delay this flow aims at, lower for a flow with a larger share
 	double q = D * (s_pn.p == 0.5 ? std::sqrt(C / mu) : std::pow(C / mu, s_pn.p));
-	// 3. rate: close the gap q - y within two loops
-	double T = s_pn.loops * (s_pn.span == 1 ? now - s.x1 : s_pn.span == 2 ? now - x + rx - s.rx1 : now - x);
+	// 3. rate: close the gap q - y within T, the time since the batch began to be sent: its length plus one loop
+	double T = s_pn.loops ? s_pn.loops * (now - x) : now - s.x1;
 	double u = 1 + (q - y) / T;
 	double R = std::min(C, std::max(Rmin, u * mu));
 	if (s_pn.trace){

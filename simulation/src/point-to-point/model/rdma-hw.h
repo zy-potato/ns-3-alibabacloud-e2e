@@ -194,11 +194,10 @@ public:
 	struct PronoiaConfig {
 		uint32_t N = 8;            // packets in a batch, also the start window
 		double d = 1.0 / 7;        // target queueing delay of a flow alone, D = d x RTT_max (DCTCP, SIGCOMM'10, eq. 13)
-		double loops = 2;          // the gap is closed within this many loops
-		uint32_t span = 0;         // trial: T from the last packet (0), the first packet (1), the last plus the batch at the receiver (2)
 		// ablation only (docs/local-experiments.md); the defaults are the algorithm
 		double start = 0;          // start window in BDP; 0: the first batch
 		double p = 0.5;            // exponent of the target q* = D (C / mu)^p; 0: the same target for every flow
+		double loops = 0;          // close the gap within this many loops of the last packet; 0: T = t - x1
 		uint32_t once = 0;         // 1: at most one update per loop (a batch holds only packets sent after the last update)
 		double win = 0;            // window after the start in BDP; 0: C (T0 + D)
 		uint64_t rtt_max = 0;      // the network's largest base RTT (ns)
