@@ -95,10 +95,8 @@ public:
 		uint64_t t_upd;     // time of the last rate update (ns)
 		uint32_t n;         // ACKs in the batch
 		uint64_t x1, a1;    // first packet of the batch: send time, arrival of its ACK (ns)
-		double y1;          // and its queueing delay (ns)
-		int64_t b0;         // last packet before the batch: send time (ns; before 0 for a flow started at 0)
-		uint64_t s0;        // and its sequence number
-		uint64_t t_post;    // when a message was last posted while nothing was left to send (ns; 0: never)
+		uint64_t s1;        // its sequence number
+		double y1;          // its queueing delay (ns)
 	} pn;
 	struct{
 		uint64_t m_lastUpdateSeq;

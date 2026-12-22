@@ -351,8 +351,10 @@ void RdmaHw::PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg
 	// a qp in m_qpMap has unacknowledged data, so it is still in its NIC's qp group
 	NS_ASSERT(!qp->IsFinished() && qp->m_src == src && qp->m_dest == dest);
 	if (m_cc_mode == 12){
-		if (qp->snd_nxt >= qp->m_size)                  // the QP had nothing left to send: a pause ends here
-			qp->pn.t_post = Simulator::Now().GetTimeStep();
+		if (qp->snd_nxt >= qp->m_size){                 // a send pause ends here: no batch spans it
+			qp->pn.t_upd = Simulator::Now().GetTimeStep();
+			qp->pn.n = 0;
+		}
 	}
 	qp->m_size += size;
 	qp->m_init_size += size;
@@ -1411,13 +1413,9 @@ uint32_t RdmaHw::PronoiaWindow(Ptr<RdmaQueuePair> qp, double R, double y_rev){
 void RdmaHw::PronoiaStart(Ptr<RdmaQueuePair> qp){
 	auto &s = qp->pn;
 	uint64_t now = Simulator::Now().GetTimeStep();
-	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize();
 	double C = qp->m_max_rate.GetBitRate();
 	s.t_upd = now;
 	s.n = 0;
-	s.b0 = (int64_t)now - (int64_t)((m_mtu + hdr) * 8e9 / C);   // one packet gap before the first packet
-	s.s0 = qp->snd_una;
-	s.t_post = 0;
 	qp->m_win = C * qp->m_baseRtt / 8e9;                        // one BDP
 	if (s_pn.acks){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
@@ -1448,24 +1446,19 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	double F0 = s_pn.fwd_base.at({qp->m_src, qp->m_dest}), T0 = qp->m_baseRtt;
 	double y = std::max(0.0, (double)(rx - x) - F0);              // queueing delay on the way there
 	double y_rev = std::max(0.0, (double)(now - rx) - (T0 - F0)); // and of the ACK on the way back
-	if (x < s.t_upd){                                             // sent before the last update
-		s.b0 = x; s.s0 = ch.ack.seq;
+	if (x < s.t_upd)                                              // sent before the last update
 		return;
-	}
 	if (s.n++ == 0){
-		s.x1 = x; s.y1 = y; s.a1 = now;
+		s.x1 = x; s.y1 = y; s.a1 = now; s.s1 = ch.ack.seq;
 	}
 	if (now - s.a1 < s_pn.W * T0 || s.n < s_pn.n_min)
 		return;
 
-	// a send pause before this batch: measure from one mean sending gap before its first packet
-	if (s.t_post != 0 && (int64_t)s.t_post > s.b0 && s.x1 >= s.t_post)
-		s.b0 = s.x1 - (x - s.x1) / (s.n - 1);
 	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize();
 	double C = qp->m_max_rate.GetBitRate(), D = s_pn.d * s_pn.rtt_max, pkt = (m_mtu + hdr) * 8e9 / C, Rmin = m_minRate.GetBitRate();
-	double lag = now - x, T = (int64_t)now - s.b0, span = x - s.x1, dy = y - s.y1;
+	double lag = now - x, T = now - s.x1, span = x - s.x1, dy = y - s.y1;
 	// 1. measure: my rate r, the total arrival rate rho (in C); rho_m only from the delay change beyond one packet
-	double r = (ch.ack.seq - s.s0 + s.n * hdr) * 8e9 / ((int64_t)x - s.b0);
+	double r = (ch.ack.seq - s.s1 + (s.n - 1) * hdr) * 8e9 / span;
 	double rho = std::max(1.0 + dy / span, r / C);
 	dy = dy > 0 ? std::max(0.0, dy - pkt) : std::min(0.0, dy + pkt);
 	double rho_m = std::max(1.0 + dy / span, r / C);
@@ -1486,7 +1479,6 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	ChangeRate(qp, DataRate((uint64_t)R));
 	qp->m_win = PronoiaWindow(qp, R, y_rev);
 	s.t_upd = now;
-	s.b0 = x; s.s0 = ch.ack.seq;
 	s.n = 0;
 }
 
