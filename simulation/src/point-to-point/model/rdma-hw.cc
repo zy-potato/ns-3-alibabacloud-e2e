@@ -1477,8 +1477,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	double R = u * r / rho;
 	if (u >= std::max(1.0, rho))
 		R = std::max((double)qp->m_rate.GetBitRate(), R);
-	R += s_pn.a * C * std::min((double)(now - s.t_upd), T) / ((1 + s_pn.W) * T0);
-	R = std::min(C, std::max(Rmin, R));
+	R = std::min(C, std::max(Rmin, R + s_pn.a * C));
 	if (s_pn.trace){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 		fprintf(s_pn.trace, "%lu %u %u %u %u %lu %.1f %lu %.1f %.6g %.6f %.1f %.1f %.6f %.6g %.6g\n", now, m_node->GetId(), qp->dip.Get(),
