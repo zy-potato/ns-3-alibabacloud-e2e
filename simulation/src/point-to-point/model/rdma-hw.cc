@@ -1409,7 +1409,7 @@ void RdmaHw::PronoiaStart(Ptr<RdmaQueuePair> qp){
 	s.t_upd = now;
 	s.n = 0;
 	// the first batch at line rate and nothing more until it is measured (+ 1 packet: the batch must span W)
-	qp->m_win = s_pn.start ? s_pn.start * C * qp->m_baseRtt / 8e9 : s_pn.W * C * qp->m_baseRtt / 8e9 + m_mtu;
+	qp->m_win = s_pn.start ? s_pn.start * C * qp->m_baseRtt / 8e9 : s_pn.W ? s_pn.W * C * qp->m_baseRtt / 8e9 + m_mtu : s_pn.n_min * m_mtu;
 	if (s_pn.acks){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 		fprintf(s_pn.acks, "S %lu %u %u %u %.0f %lu %lu %u\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, C, qp->m_baseRtt,
