@@ -94,7 +94,7 @@ public:
 		std::deque<std::pair<uint64_t, uint64_t>> tx;  // packets in flight: (sequence number after the packet, send time ns)
 		uint64_t t_new;     // packets sent before this time are not sampled: a batch must not span a pause of the sender (ns)
 		uint32_t n;         // ACKs in the batch
-		uint64_t rx1, s1;   // first packet of the batch: time it reached the receiver (ns), its sequence number
+		uint64_t x1, rx1, s1;  // first packet of the batch: send time, time it reached the receiver (ns), sequence number
 	} pn;
 	struct{
 		uint64_t m_lastUpdateSeq;

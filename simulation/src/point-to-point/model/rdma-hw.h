@@ -195,6 +195,7 @@ public:
 		uint32_t N = 8;            // packets in a batch, also the start window
 		double d = 1.0 / 7;        // target queueing delay of a flow alone, D = d x RTT_max (DCTCP, SIGCOMM'10, eq. 13)
 		double loops = 2;          // the gap is closed within this many loops
+		uint32_t span = 0;         // trial: T from the last packet (0), the first packet (1), the last plus the batch at the receiver (2)
 		// ablation only (docs/local-experiments.md); the defaults are the algorithm
 		double start = 0;          // start window in BDP; 0: the first batch
 		double p = 0.5;            // exponent of the target q* = D (C / mu)^p; 0: the same target for every flow

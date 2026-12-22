@@ -1455,7 +1455,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	if (x < s.t_new)                                              // sent before the pause
 		return;
 	if (s.n++ == 0){
-		s.rx1 = rx; s.s1 = seq;
+		s.x1 = x; s.rx1 = rx; s.s1 = seq;
 	}
 	if (s.n < s_pn.N)
 		return;
@@ -1467,7 +1467,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	// 2. target: the queueing delay this flow aims at, lower for a flow with a larger share
 	double q = D * (s_pn.p == 0.5 ? std::sqrt(C / mu) : std::pow(C / mu, s_pn.p));
 	// 3. rate: close the gap q - y within two loops
-	double T = s_pn.loops * (now - x);
+	double T = s_pn.loops * (s_pn.span == 1 ? now - s.x1 : s_pn.span == 2 ? now - x + rx - s.rx1 : now - x);
 	double u = 1 + (q - y) / T;
 	double R = std::min(C, std::max(Rmin, u * mu));
 	if (s_pn.trace){
