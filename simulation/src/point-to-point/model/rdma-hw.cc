@@ -1408,7 +1408,7 @@ void RdmaHw::PronoiaStart(Ptr<RdmaQueuePair> qp){
 	double C = qp->m_max_rate.GetBitRate();
 	s.t_upd = now;
 	s.n = 0;
-	qp->m_win = C * qp->m_baseRtt / 8e9;                        // one BDP
+	qp->m_win = s_pn.W * C * qp->m_baseRtt / 8e9 + m_mtu;        // the first batch, sent at line rate, and nothing more
 	if (s_pn.acks){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 		fprintf(s_pn.acks, "S %lu %u %u %u %.0f %lu %lu %u\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, C, qp->m_baseRtt,
