@@ -11,7 +11,6 @@
 #include <unordered_map>
 #include <set>
 #include <map>
-#include <tuple>
 #include "pint.h"
 
 namespace ns3 {
@@ -85,12 +84,11 @@ public:
 	Ptr<RdmaQueuePair> GetQp(uint32_t dip, uint16_t sport, uint16_t pg); // get the qp
 	uint32_t GetNicIdxOfQp(Ptr<RdmaQueuePair> qp); // get the NIC index of the qp
 	uint32_t NicIdxFor(uint32_t src, uint32_t dest, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport); // FIX-028: as GetNicIdxOfQp for a qp with these fields
-	void AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t size, uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, uint16_t _sport, uint16_t _dport, uint32_t win, uint64_t baseRtt, Callback<void> notifyAppFinish, Callback<void> notifyAppSent, uint64_t prior = 0); // add a new qp (new send); prior: Pronoia's B (T5)
+	void AddQueuePair(uint32_t src, uint32_t dest, uint64_t tag, uint64_t size, uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, uint16_t _sport, uint16_t _dport, uint32_t win, uint64_t baseRtt, Callback<void> notifyAppFinish, Callback<void> notifyAppSent); // add a new qp (new send)
 	void DeleteQueuePair(Ptr<RdmaQueuePair> qp);
 	// FIX-025: post a message on the qp (dip, sport, pg): appended to it when it still has unacknowledged data
 	// (a persistent connection keeps its sport, CC state and sequence numbers), otherwise a new qp as AddQueuePair
-	// Pronoia (T5): prior = B of a collective message (0: none), from the frontend with PRONOIA_COLL_PRIOR 1, 2
-	void PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport, uint32_t win, uint64_t baseRtt, Callback<void> notifyFinish, uint64_t prior = 0);
+	void PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport, uint32_t win, uint64_t baseRtt, Callback<void> notifyFinish);
 
 	Ptr<RdmaRxQueuePair> GetRxQp(uint32_t sip, uint32_t dip, uint16_t sport, uint16_t dport, uint16_t pg, bool create); // get a rxQp
 	uint32_t GetNicIdxOfRxQp(Ptr<RdmaRxQueuePair> q); // get the NIC index of the rxQp
@@ -191,29 +189,25 @@ public:
 	void HandleAckDctcp(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
 
 	/*********************
-	 * Pronoia (CC_MODE 12)
+	 * Pronoia (CC_MODE 12): closed-loop rate control on the forward queueing delay
 	 ********************/
-	// prior: (sip, dip, sport) -> B, the bytes of the flow's wave into its receiver (this flow included; N S when the
-	// wave is N flows of S bytes); filled by the frontend before flows start
-	static std::map<std::tuple<uint32_t, uint32_t, uint16_t>, uint64_t> s_pnPrior;
-	uint32_t m_pn_kmin;      // ECN K_min of the receiver's switch port (bytes): the target D = K_min / C
-	static FILE *s_pnTrace;  // PRONOIA_TRACE 1: per-batch trace of the control law (pronoia_trace.txt), else null
-	// PRONOIA_TRACE 2 also writes every ACK, flow start and post to pronoia_acks.txt (simai/tests/ref_vs_trace.py);
-	// read only, nothing is written back into the simulation
-	static FILE *s_pnAcks;
-	static uint64_t s_pnNetRtt;  // the network's largest base RTT (ns; SimAI maxRtt): D <= RTT_max / 2
-	static double s_pnW, s_pnA, s_pnDFrac;  // Pronoia W / RTT0, a, D <= frac x RTT_max (PRONOIA_W, _A, _D_FRAC; sensitivity only)
-	static uint32_t s_pnNMin;                // Pronoia ACKs per batch (PRONOIA_N_MIN; sensitivity only)
-	// forward base one-way delay of a host pair, (src node, dst node) -> ns, from the topology like the base RTT: the
-	// queueing delay is the receiver time carried by the ACK (CustomHeader::ackCarriesRxTime) - send time - this
-	static std::map<std::pair<uint32_t, uint32_t>, uint64_t> s_pnFwdBase;
-	// PRONOIA_COLL_PRIOR: what a collective message's prior B does. 1: a message posted to an idle QP restarts it at
-	// C S / B; 2: also the pace cap M per message (the wave's ideal end t_dl, moved on by B / C on a busy QP); 0: none
-	static uint32_t s_pnColl;
-	static uint32_t s_initRateN;  // RC1 control: DCQCN / HPCC start at C / n (0 = line rate)
-	double PronoiaTarget(double C);                       // D, the target queueing delay (ns)
-	uint32_t PronoiaWin(Ptr<RdmaQueuePair> qp, double R); // the window at rate R (bytes)
-	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader &ch);
+	struct PronoiaConfig {
+		double W = 0.5;            // a batch spans at least W x base RTT
+		uint32_t n_min = 3;        // and holds at least this many ACKs
+		double a = 0.001;          // additive increase, a fraction of C
+		double d = 0.5;            // target queueing delay D <= d x RTT_max
+		uint64_t rtt_max = 0;      // the network's largest base RTT (ns)
+		std::map<std::pair<uint32_t, uint32_t>, uint64_t> fwd_base;  // (src, dst) -> forward base one-way delay (ns)
+		FILE *trace = nullptr;     // PRONOIA_TRACE 1: one line per rate update
+		FILE *acks = nullptr;      // PRONOIA_TRACE 2: also every flow start and ACK (simai/tests/ref_vs_trace.py)
+	};
+	static PronoiaConfig s_pn;
+	uint32_t m_pn_kmin;            // ECN K_min of the receiver's switch port (bytes)
+	static uint32_t s_initRateN;   // RC1 control: DCQCN / HPCC start at C / n (0 = line rate)
+	double PronoiaTarget(double C);                                          // D (ns)
+	uint32_t PronoiaWindow(Ptr<RdmaQueuePair> qp, double R, double y_rev);   // bytes in flight at rate R
+	void PronoiaStart(Ptr<RdmaQueuePair> qp);
+	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch);
 
 	/*********************
 	 * HPCC-PINT

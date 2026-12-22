@@ -90,19 +90,16 @@ public:
 		uint64_t lastRtt;
 		double rttDiff;
 	} tmly;
-	struct {  // Pronoia (CC_MODE 12): one measurement batch and the state carried between batches
-		int64_t b0;            // send time of the packet before this batch (ns); before 0 for a flow started at 0
-		uint64_t t_upd;        // time of the last rate update (ns)
-		uint64_t una;          // snd_una when the previous ACK was handled
-		uint64_t t_post;       // when a message was last posted to this QP while it had nothing left to send (ns)
-		uint32_t n;            // ACKs in this batch
-		uint64_t wire;         // bytes acknowledged in this batch, as sent on the wire (payload + headers)
-		uint64_t x1, x2, a1;   // send time of the first and last packet, arrival of the first ACK (ns)
-		double y1, y2;         // queueing delay of the first and last packet (ns)
-		uint64_t t_dl;         // the wave's ideal end, start + B (wire) / C (pace cap M); 0: none (no prior, or a later message)
-		std::deque<std::pair<uint64_t, uint64_t>> tx;  // packets in flight, in send order: (sequence number after the packet,
-		                       // send time in ns); the sender keeps its send times (TIMELY 3.1, Swift 3.2), ACKs carry none
-		double y_rev;          // reverse-path queueing of the latest ACK (ns), for the window
+	struct {  // Pronoia (CC_MODE 12); a batch = the ACKs of packets sent after the last rate update
+		std::deque<std::pair<uint64_t, uint64_t>> tx;  // packets in flight: (sequence number after the packet, send time ns)
+		uint64_t t_upd;     // time of the last rate update (ns)
+		uint32_t n;         // ACKs in the batch
+		uint64_t x1, a1;    // first packet of the batch: send time, arrival of its ACK (ns)
+		double y1;          // and its queueing delay (ns)
+		int64_t b0;         // last packet before the batch: send time (ns; before 0 for a flow started at 0)
+		uint64_t s0;        // and its sequence number
+		uint64_t t_post;    // when a message was last posted while nothing was left to send (ns; 0: never)
+		uint64_t t_dl;      // the first message's end at line rate (ns; 0: a later message)
 	} pn;
 	struct{
 		uint64_t m_lastUpdateSeq;
