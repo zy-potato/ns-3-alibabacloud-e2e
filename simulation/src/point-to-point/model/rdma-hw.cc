@@ -353,7 +353,6 @@ void RdmaHw::PostMessage(uint32_t src, uint32_t dest, uint64_t size, uint16_t pg
 	// a qp in m_qpMap has unacknowledged data, so it is still in its NIC's qp group
 	NS_ASSERT(!qp->IsFinished() && qp->m_src == src && qp->m_dest == dest);
 	if (m_cc_mode == 12){
-		qp->pn.t_dl = 0;                                // the pace cap holds for the first message only
 		if (qp->snd_nxt >= qp->m_size)                  // the QP had nothing left to send: a pause ends here
 			qp->pn.t_post = Simulator::Now().GetTimeStep();
 	}
@@ -1417,7 +1416,7 @@ uint32_t RdmaHw::PronoiaWindow(Ptr<RdmaQueuePair> qp, double R, double y_rev){
 
 void RdmaHw::PronoiaStart(Ptr<RdmaQueuePair> qp){
 	auto &s = qp->pn;
-	uint64_t now = Simulator::Now().GetTimeStep(), size = qp->m_size;
+	uint64_t now = Simulator::Now().GetTimeStep();
 	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize();
 	double C = qp->m_max_rate.GetBitRate();
 	s.t_upd = now;
@@ -1425,7 +1424,6 @@ void RdmaHw::PronoiaStart(Ptr<RdmaQueuePair> qp){
 	s.b0 = (int64_t)now - (int64_t)((m_mtu + hdr) * 8e9 / C);   // one packet gap before the first packet
 	s.s0 = qp->snd_una;
 	s.t_post = 0;
-	s.t_dl = now + (uint64_t)((size + std::ceil((double)size / m_mtu) * hdr) * 8e9 / C);
 	qp->m_win = PronoiaWindow(qp, C, 0);
 	if (s_pn.acks){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
@@ -1487,10 +1485,6 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 		R = std::max((double)qp->m_rate.GetBitRate(), R);
 	R += s_pn.a * C * std::min((double)(now - s.t_upd), T) / ((1 + s_pn.W) * T0);
 	R = std::min(C, std::max(Rmin, R));
-	if (s.t_dl > now){
-		uint64_t unsent = qp->m_size - qp->snd_nxt;
-		R = std::min(R, std::max(Rmin, (double)(unsent + (unsent + m_mtu - 1) / m_mtu * hdr) * 8e9 / (double)(s.t_dl - now)));
-	}
 	if (s_pn.trace){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 		fprintf(s_pn.trace, "%lu %u %u %u %u %lu %.1f %lu %.1f %.6g %.6f %.1f %.1f %.6f %.6g %.6g\n", now, m_node->GetId(), qp->dip.Get(),

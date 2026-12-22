@@ -99,7 +99,6 @@ public:
 		int64_t b0;         // last packet before the batch: send time (ns; before 0 for a flow started at 0)
 		uint64_t s0;        // and its sequence number
 		uint64_t t_post;    // when a message was last posted while nothing was left to send (ns; 0: never)
-		uint64_t t_dl;      // the first message's end at line rate (ns; 0: a later message)
 	} pn;
 	struct{
 		uint64_t m_lastUpdateSeq;
