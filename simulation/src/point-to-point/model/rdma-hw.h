@@ -203,8 +203,8 @@ public:
 	};
 	static PronoiaConfig s_pn;
 	static uint32_t s_initRateN;   // RC1 control: DCQCN / HPCC start at C / n (0 = line rate)
-	uint32_t PronoiaWindow(Ptr<RdmaQueuePair> qp, double R, double y_rev);   // bytes in flight at rate R
 	void PronoiaStart(Ptr<RdmaQueuePair> qp);
+	uint64_t PronoiaSendTime(Ptr<RdmaQueuePair> qp, uint64_t seq);
 	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch);
 
 	/*********************

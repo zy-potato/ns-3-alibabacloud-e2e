@@ -1406,13 +1406,6 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 RdmaHw::PronoiaConfig RdmaHw::s_pn;
 static std::mutex s_pnTraceMutex;  // the trace files are shared by the MTP threads
 
-// OSCAR (NSDI'26) Alg. 2 line 12: max(R (T0 + D), C T0); R y_rev covers the ACK's own queueing on the way back
-uint32_t RdmaHw::PronoiaWindow(Ptr<RdmaQueuePair> qp, double R, double y_rev){
-	double C = qp->m_max_rate.GetBitRate(), T0 = qp->m_baseRtt;
-	double w = std::max(R * (T0 + s_pn.d * s_pn.rtt_max), C * T0) + R * y_rev;
-	return std::max(m_mtu, (uint32_t)(w / 8e9));
-}
-
 void RdmaHw::PronoiaStart(Ptr<RdmaQueuePair> qp){
 	auto &s = qp->pn;
 	uint64_t now = Simulator::Now().GetTimeStep();
@@ -1427,32 +1420,37 @@ void RdmaHw::PronoiaStart(Ptr<RdmaQueuePair> qp){
 	}
 }
 
+// send time of the packet that ends at seq, from the sender's record (one ACK per packet)
+uint64_t RdmaHw::PronoiaSendTime(Ptr<RdmaQueuePair> qp, uint64_t seq){
+	auto &tx = qp->pn.tx;
+	while (!tx.empty() && tx.front().first < seq)
+		tx.pop_front();
+	if (tx.empty() || tx.front().first != seq){
+		fprintf(stderr, "Pronoia: ACK %lu of node %u sport %u matches no packet in flight\n", seq, m_node->GetId(), qp->sport);
+		abort();
+	}
+	uint64_t x = tx.front().second;
+	tx.pop_front();
+	return x;
+}
+
 void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	auto &s = qp->pn;
 	uint64_t now = Simulator::Now().GetTimeStep();
 	if (ch.l3Prot == 0xFD)       // a NACK: RecoverQueue cleared the send record; not a sample
 		return;
-	// send time of the acknowledged packet, from the sender's record (one ACK per packet)
-	while (!s.tx.empty() && s.tx.front().first < ch.ack.seq)
-		s.tx.pop_front();
-	if (s.tx.empty() || s.tx.front().first != ch.ack.seq){
-		fprintf(stderr, "Pronoia: ACK %lu of node %u sport %u matches no packet in flight\n", ch.ack.seq, m_node->GetId(), qp->sport);
-		abort();
-	}
-	uint64_t x = s.tx.front().second;
-	s.tx.pop_front();
+	uint64_t seq = ch.ack.seq, x = PronoiaSendTime(qp, seq);
 	uint64_t rx = x + (uint32_t)(ch.ackRxTime - (uint32_t)x);     // receiver time: the ACK carries its low 32 bits
 	if (s_pn.acks){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
-		fprintf(s_pn.acks, "A %lu %u %u %u %lu %lu %lu\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, x, rx, ch.ack.seq);
+		fprintf(s_pn.acks, "A %lu %u %u %u %lu %lu %lu\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, x, rx, seq);
 	}
 	double F0 = s_pn.fwd_base.at({qp->m_src, qp->m_dest}), T0 = qp->m_baseRtt;
-	double y = std::max(0.0, (double)(rx - x) - F0);              // queueing delay on the way there
-	double y_rev = std::max(0.0, (double)(now - rx) - (T0 - F0)); // and of the ACK on the way back
+	double y = std::max(0.0, (double)(rx - x) - F0);              // its queueing delay
 	if (x < s.t_upd)                                              // sent before the last update
 		return;
 	if (s.n++ == 0){
-		s.x1 = x; s.rx1 = rx; s.s1 = ch.ack.seq;
+		s.x1 = x; s.rx1 = rx; s.s1 = seq;
 	}
 	if (x - s.x1 < s_pn.W * T0 || s.n < s_pn.n_min)
 		return;
@@ -1460,7 +1458,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize();
 	double C = qp->m_max_rate.GetBitRate(), Rmin = m_minRate.GetBitRate(), D = s_pn.d * s_pn.rtt_max;
 	// 1. measure: the rate at which the bottleneck delivers this flow
-	double mu = std::min(C, (ch.ack.seq - s.s1 + (s.n - 1) * hdr) * 8e9 / (rx - s.rx1));
+	double mu = std::min(C, (seq - s.s1 + (s.n - 1) * hdr) * 8e9 / (rx - s.rx1));
 	// 2. target: the queueing delay this flow aims at, lower for a flow with a larger share
 	double q = D * (1 - mu / C);
 	// 3. rate: close the gap q - y within one loop T, from the first sample until a new rate shows
@@ -1473,7 +1471,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 			s.n, x, y, mu, q, T, u, (double)qp->m_rate.GetBitRate(), R);
 	}
 	ChangeRate(qp, DataRate((uint64_t)R));
-	qp->m_win = PronoiaWindow(qp, R, y_rev);
+	qp->m_win = std::max(R * (T0 + D), C * T0) / 8e9;             // OSCAR (NSDI'26) Alg. 2 line 12
 	s.t_upd = now;
 	s.n = 0;
 }
