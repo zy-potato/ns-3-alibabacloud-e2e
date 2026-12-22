@@ -1418,7 +1418,7 @@ void RdmaHw::PronoiaStart(Ptr<RdmaQueuePair> qp){
 	s.b0 = (int64_t)now - (int64_t)((m_mtu + hdr) * 8e9 / C);   // one packet gap before the first packet
 	s.s0 = qp->snd_una;
 	s.t_post = 0;
-	qp->m_win = PronoiaWindow(qp, C, 0);
+	qp->m_win = C * qp->m_baseRtt / 8e9;                        // one BDP
 	if (s_pn.acks){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 		fprintf(s_pn.acks, "S %lu %u %u %u %.0f %lu %lu %u\n", now, m_node->GetId(), qp->dip.Get(), qp->sport, C, qp->m_baseRtt,
