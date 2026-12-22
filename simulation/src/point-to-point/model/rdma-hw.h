@@ -192,7 +192,7 @@ public:
 	 * Pronoia (CC_MODE 12): closed-loop rate control on the forward queueing delay
 	 ********************/
 	struct PronoiaConfig {
-		uint32_t N = 12;           // packets in a batch, also the start window
+		uint32_t N = 8;            // packets in a batch, also the start window
 		double d = 1.0 / 7;        // target queueing delay of a flow alone, D = d x RTT_max (DCTCP, SIGCOMM'10, eq. 13)
 		double loops = 2;          // the gap is closed within this many loops
 		// ablation only (docs/local-experiments.md); the defaults are the algorithm
