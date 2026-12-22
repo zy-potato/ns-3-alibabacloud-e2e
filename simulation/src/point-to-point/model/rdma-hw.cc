@@ -1395,8 +1395,8 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 /******************************
  * Pronoia (CC_MODE 12): closed-loop rate control on the forward queueing delay y. Once per loop, from one batch of ACKs:
  *   mu = bytes / receiving time      the rate at which the bottleneck delivers this flow
- *   q  = D (1 - mu / C)              its target queueing delay: a larger share aims lower, so shares become equal
- *   R  = mu (1 + (q - y) / T) + a C  close the gap within one loop T
+ *   q  = D sqrt(C / mu)              its target queueing delay: a larger share aims lower, so shares become equal
+ *   R  = mu (1 + (q - y) / T)        close the gap within one loop T
  * Pronoia repository: docs/design-overview.md, reference src/reference/pronoia.py
  *****************************/
 RdmaHw::PronoiaConfig RdmaHw::s_pn;
@@ -1466,18 +1466,18 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	// 1. measure: the rate at which the bottleneck delivers this flow
 	double mu = std::min(C, (seq - s.s1 + (s.n - 1) * hdr) * 8e9 / (rx - s.rx1));
 	// 2. target: the queueing delay this flow aims at, lower for a flow with a larger share
-	double q = D * (1 - mu / C);
+	double q = D * std::sqrt(C / mu);
 	// 3. rate: close the gap q - y within one loop T, from the first sample until a new rate shows
 	double T = (now - s.x1) + (now - x);
 	double u = 1 + (q - y) / T;
-	double R = std::min(C, std::max(Rmin, u * mu + s_pn.a * C));
+	double R = std::min(C, std::max(Rmin, u * mu));
 	if (s_pn.trace){
 		std::lock_guard<std::mutex> lk(s_pnTraceMutex);
 		fprintf(s_pn.trace, "%lu %u %u %u %u %lu %.1f %.6g %.1f %.1f %.6f %.6g %.6g\n", now, m_node->GetId(), qp->dip.Get(), qp->sport,
 			s.n, x, y, mu, q, T, u, (double)qp->m_rate.GetBitRate(), R);
 	}
 	ChangeRate(qp, DataRate((uint64_t)R));
-	qp->m_win = std::max(R * (T0 + D), C * T0) / 8e9;             // OSCAR (NSDI'26) Alg. 2 line 12
+	qp->m_win = 2 * C * T0 / 8e9;                                 // two BDP: from here on the rate is in control
 	s.t_upd = now;
 	s.n = 0;
 }
