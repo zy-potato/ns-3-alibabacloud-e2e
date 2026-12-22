@@ -32,8 +32,6 @@ TypeId RdmaHw::GetTypeId (void)
 				DataRateValue(DataRate("100Mb/s")),
 				MakeDataRateAccessor(&RdmaHw::m_minRate),
 				MakeDataRateChecker())
-		.AddAttribute("PronoiaKmin", "ECN K_min of the receiver's switch port (bytes), for Pronoia",
-				UintegerValue(0), MakeUintegerAccessor(&RdmaHw::m_pn_kmin), MakeUintegerChecker<uint32_t>())
 		.AddAttribute("Mtu",
 				"Mtu.",
 				UintegerValue(1000),
@@ -1403,14 +1401,10 @@ void RdmaHw::UpdateRateHpPint(Ptr<RdmaQueuePair> qp, Ptr<Packet> p, CustomHeader
 RdmaHw::PronoiaConfig RdmaHw::s_pn;
 static std::mutex s_pnTraceMutex;  // the trace files are shared by the MTP threads
 
-double RdmaHw::PronoiaTarget(double C){
-	return std::min(m_pn_kmin * 8e9 / C, s_pn.d * s_pn.rtt_max);
-}
-
 // OSCAR (NSDI'26) Alg. 2 line 12: max(R (T0 + D), C T0); R y_rev covers the ACK's own queueing on the way back
 uint32_t RdmaHw::PronoiaWindow(Ptr<RdmaQueuePair> qp, double R, double y_rev){
 	double C = qp->m_max_rate.GetBitRate(), T0 = qp->m_baseRtt;
-	double w = std::max(R * (T0 + PronoiaTarget(C)), C * T0) + R * y_rev;
+	double w = std::max(R * (T0 + s_pn.d * s_pn.rtt_max), C * T0) + R * y_rev;
 	return std::max(m_mtu, (uint32_t)(w / 8e9));
 }
 
@@ -1468,7 +1462,7 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	if (s.t_post != 0 && (int64_t)s.t_post > s.b0 && s.x1 >= s.t_post)
 		s.b0 = s.x1 - (x - s.x1) / (s.n - 1);
 	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize();
-	double C = qp->m_max_rate.GetBitRate(), D = PronoiaTarget(C), pkt = (m_mtu + hdr) * 8e9 / C, Rmin = m_minRate.GetBitRate();
+	double C = qp->m_max_rate.GetBitRate(), D = s_pn.d * s_pn.rtt_max, pkt = (m_mtu + hdr) * 8e9 / C, Rmin = m_minRate.GetBitRate();
 	double lag = now - x, T = (int64_t)now - s.b0, span = x - s.x1, dy = y - s.y1;
 	// 1. measure: my rate r, the total arrival rate rho (in C); rho_m only from the delay change beyond one packet
 	double r = (ch.ack.seq - s.s0 + s.n * hdr) * 8e9 / ((int64_t)x - s.b0);

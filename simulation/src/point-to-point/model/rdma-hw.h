@@ -195,16 +195,14 @@ public:
 		double W = 0.5;            // a batch spans at least W x base RTT
 		uint32_t n_min = 3;        // and holds at least this many ACKs
 		double a = 0.001;          // additive increase, a fraction of C
-		double d = 0.5;            // target queueing delay D <= d x RTT_max
+		double d = 0.5;            // target queueing delay D = d x RTT_max
 		uint64_t rtt_max = 0;      // the network's largest base RTT (ns)
 		std::map<std::pair<uint32_t, uint32_t>, uint64_t> fwd_base;  // (src, dst) -> forward base one-way delay (ns)
 		FILE *trace = nullptr;     // PRONOIA_TRACE 1: one line per rate update
 		FILE *acks = nullptr;      // PRONOIA_TRACE 2: also every flow start and ACK (simai/tests/ref_vs_trace.py)
 	};
 	static PronoiaConfig s_pn;
-	uint32_t m_pn_kmin;            // ECN K_min of the receiver's switch port (bytes)
 	static uint32_t s_initRateN;   // RC1 control: DCQCN / HPCC start at C / n (0 = line rate)
-	double PronoiaTarget(double C);                                          // D (ns)
 	uint32_t PronoiaWindow(Ptr<RdmaQueuePair> qp, double R, double y_rev);   // bytes in flight at rate R
 	void PronoiaStart(Ptr<RdmaQueuePair> qp);
 	void HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch);
