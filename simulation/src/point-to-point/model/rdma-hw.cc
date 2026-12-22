@@ -1456,14 +1456,17 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 
 	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize();
 	double C = qp->m_max_rate.GetBitRate(), D = s_pn.d * s_pn.rtt_max, pkt = (m_mtu + hdr) * 8e9 / C, Rmin = m_minRate.GetBitRate();
-	double lag = now - x, T = now - s.x1, span = x - s.x1;
+	double span = x - s.x1;
 	// 1. measure: my rate r and the total arrival rate rho (in C)
 	double r = (ch.ack.seq - s.s1 + (s.n - 1) * hdr) * 8e9 / span;
 	double rho = std::max(1.0 + (y - s.y1) / span, r / C);
 	// 2. target: the queue q the new rate meets against the share point q_t
-	double q = std::max(0.0, y + (rho - 1) * lag);
-	double q_t = q <= D ? pkt + (D - pkt) * (1 - r / (rho * C)) : D;
-	double u = y <= pkt ? 1.0 + (D - y) / (T - y + D) : 1.0 + (q_t - q) / (T - y + std::max(q_t, q) + lag);
+	bool empty = y <= pkt;
+	double L = empty ? 0 : now - x;                               // what the other flows did since x is unseen
+	double H = now - s.x1 - y + L;                                // the loop without its queue
+	double q = std::max(0.0, y + (rho - 1) * L);
+	double q_t = empty || q > D ? D : pkt + (D - pkt) * (1 - r / (rho * C));
+	double u = (H + q_t) / (H + q);
 	// 3. rate: my share r / rho of the arrivals, scaled to u C
 	double R = std::min(C, std::max(Rmin, u * r / rho + s_pn.a * C));
 	if (s_pn.trace){
