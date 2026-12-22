@@ -1479,7 +1479,8 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 	}
 	ChangeRate(qp, DataRate((uint64_t)R));
 	qp->m_win = C * (s_pn.win ? s_pn.win * T0 : T0 + D) / 8e9;     // the rate is in control now
-	s.t_upd = now;
+	if (!s_pn.cont)
+		s.t_upd = now;
 	s.n = 0;
 }
 
