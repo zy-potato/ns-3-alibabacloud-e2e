@@ -1456,14 +1456,12 @@ void RdmaHw::HandleAckPronoia(Ptr<RdmaQueuePair> qp, CustomHeader &ch){
 
 	uint32_t hdr = CustomHeader::GetStaticWholeHeaderSize();
 	double C = qp->m_max_rate.GetBitRate(), D = s_pn.d * s_pn.rtt_max, pkt = (m_mtu + hdr) * 8e9 / C, Rmin = m_minRate.GetBitRate();
-	double lag = now - x, T = now - s.x1, span = x - s.x1, dy = y - s.y1;
-	// 1. measure: my rate r, the total arrival rate rho (in C); rho_m only from the delay change beyond one packet
+	double lag = now - x, T = now - s.x1, span = x - s.x1;
+	// 1. measure: my rate r and the total arrival rate rho (in C)
 	double r = (ch.ack.seq - s.s1 + (s.n - 1) * hdr) * 8e9 / span;
-	double rho = std::max(1.0 + dy / span, r / C);
-	dy = dy > 0 ? std::max(0.0, dy - pkt) : std::min(0.0, dy + pkt);
-	double rho_m = std::max(1.0 + dy / span, r / C);
+	double rho = std::max(1.0 + (y - s.y1) / span, r / C);
 	// 2. target: the queue q the new rate meets against the share point q_t
-	double q = std::max(0.0, y + (rho_m - 1) * lag);
+	double q = std::max(0.0, y + (rho - 1) * lag);
 	double q_t = q <= D ? pkt + (D - pkt) * (1 - r / (rho * C)) : D;
 	double u = y <= pkt ? 1.0 + (D - y) / (T - y + D) : 1.0 + (q_t - q) / (T - y + std::max(q_t, q) + lag);
 	// 3. rate: my share r / rho of the arrivals, scaled to u C
